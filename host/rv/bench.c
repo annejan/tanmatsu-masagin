@@ -1,6 +1,7 @@
 // Our player and renderer as the badge's compiler makes them, in the RISC-V simulator of tanmatsu-descent3 (host/rv/run.sh).
 // The input file is masagin.dat followed by a count and the times to draw. One line of counts for each step of each picture.
 #include "../../main/raster.h"
+#include "../../main/vec.h"
 #include <stdlib.h>
 #include <string.h>
 extern char _end[];
@@ -18,6 +19,7 @@ void begin(void) {
     show_t *s = show_open(in, f->size, PANEL_H, PANEL_W); raster_t *r = raster_open(s, 5 << 20); uint16_t *fb = calloc(PANEL_W * PANEL_H, 2); (void)fb;
     if (!r || raster_work_size() > sizeof inner - PANEL_W * STRIP_ROWS * 2) abort();
     call(7, (uint32_t)inner, (uint32_t)inner + sizeof inner); uint16_t *out = (uint16_t *)inner; raster_work_t *w = (void *)(inner + PANEL_W * STRIP_ROWS * 2); raster_work_init(w);
+    { static uint16_t a[64] __attribute__((aligned(16))), b[64] __attribute__((aligned(16))); call(2, (uint32_t)"vectors that differ from C:", 0); call(1, vec_test(a, b), 0); }
     for (uint32_t i = 0; i < *n; i++) {
         const show_draw_t *d; uint32_t bg; show_picture(s, t[i] - 1 / 30.f, &d, &bg);
         call(1, (uint32_t)(t[i] * 1000), 0); call(3, 0, 0); call(6, (uint32_t)"skip", 0); int m = show_picture(s, t[i], &d, &bg); call(6, (uint32_t)"play", 0);
