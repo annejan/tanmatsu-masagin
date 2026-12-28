@@ -143,32 +143,32 @@ The panel shows 60 pictures a second at the most [port: supertux]; pictures are 
   Scene 15 needs 55 to 66 ms and shows 13, not 15.
 - Each core had two strips, not three: 55,263 bytes were free in the chip and the third pair asks for more than 55,296.
 
-**Third run, the faster renderer** [badge, 2026-12-28; 34.5 pictures a second over the whole show, 30.3 before; glow in the same scenes]
+**Third run, the faster renderer** [badge, 2026-12-28; 34.9 pictures a second over the whole show, 30.3 before; glow in the same scenes]
 
 | scene | ms | a second | slowest |
 |---|---|---|---|
-| 1 | 14.7 | 38.4 | 20.0 |
-| 2 | 19.4 | 37.7 | 20.0 |
-| 3 | 26.5 | 28.1 | 12.0 |
-| 4 | 18.2 | 30.8 | 20.0 |
-| 5 | 19.0 | 32.7 | 22.0 |
-| 6 | 17.3 | 32.9 | 30.0 |
-| 7 | 21.1 | 32.1 | 15.0 |
-| 8 | 11.6 | 58.0 | 30.0 |
-| 9 | 24.6 | 29.4 | 15.7 |
-| 10 | 28.9 | 30.3 | 30.0 |
+| 1 | 14.5 | 42.0 | 30.0 |
+| 2 | 17.2 | 40.9 | 21.6 |
+| 3 | 26.2 | 28.2 | 13.8 |
+| 4 | 18.4 | 30.4 | 20.0 |
+| 5 | 19.0 | 32.6 | 21.6 |
+| 6 | 17.3 | 33.0 | 30.0 |
+| 7 | 21.0 | 32.5 | 15.0 |
+| 8 | 11.6 | 58.0 | 33.0 |
+| 9 | 24.6 | 29.5 | 16.0 |
+| 10 | 28.5 | 30.3 | 30.0 |
 | 11 | 20.7 | 30.0 | 30.0 |
-| 12 | 15.5 | 40.2 | 15.1 |
-| 13 | 36.2 | 21.3 | 16.7 |
-| 14 | 19.9 | 32.2 | 27.0 |
-| 15 | 44.2 | 17.1 | 12.5 |
-| 16 | 13.0 | 59.2 | 28.0 |
+| 12 | 15.4 | 40.2 | 15.0 |
+| 13 | 36.3 | 21.2 | 16.7 |
+| 14 | 19.9 | 32.3 | 30.0 |
+| 15 | 43.9 | 17.1 | 12.6 |
+| 16 | 12.9 | 59.2 | 60.0 |
 
-- 28 seconds of the show are under 20 pictures a second, 67 before: 14 in scene 15, 4 in 3, 3 in 7 and 12, 2 in 9 and 13. 98 seconds are at 55 or more, 53 before.
+- 28 seconds of the show are under 20 pictures a second, 67 before: 14 in scene 15, 4 in 3, 3 in 7 and 12, 2 in 9 and 13. 103 seconds are at 55 or more, 53 before. The first and the last second of a scene are left out of the column "slowest".
 - The time of a picture includes the script of the next one, which is worked out beside the strips.
 - What did it: sums of areas in 16 bits, so that each core has its third strip and dense shapes go eight pixels at a time (scene 10); nothing worked out for parts of strokes and
-  gradients beside the picture (7, 9); gradients that add light by a way of their own (13). At 5 to 7 s, where scene 1 needs 33 ms and shows 20 a second, masks go
-  by eight pixels too since then [sim: 29 to 23 ms].
+  gradients beside the picture (7, 9); gradients that add light by a way of their own (13). At 5 to 7 s masks go by eight pixels
+  too: scene 1 needed 33 ms there and showed 20 a second, and shows 30 now, at 28 ms.
 
 **What made it faster** [sim, both cores]: hidden parts of gradients are not computed (60.4 s: 251 to 67 ms), an edge that two parts of a growing stroke share is left out
 (scene 9: 62 to 52), single channels added by a table (scene 10: 84 to 56), only the columns that a shape touched are looked through, eight pixels at a time for more blends.

@@ -118,7 +118,19 @@ The release build was installed from the app repository, with `/sd/masagin` remo
   The cause inside the chip is not known. A fence, or more instructions between the store and the load, were not tried.
 - With the sum in a register the panel's own pictures at 283 and 290 s are clean. All other vector functions were right beside the DMA too (33,312 rounds of 8 blocks or fewer).
 - A TEST build now runs that test at each start (`draw_test`): three seconds, both cores, without and with the DMA.
-- Not on the badge yet: this last state as a whole show, and the masks of scene 1 by eight pixels.
+
+**2026-12-28, 23:07 to 23:32, the last state** (ba432e5 as a whole show, then 3d52a53 from 270 to 330 s).
+- Whole show, silent: 16,565 pictures in 474.3 s, 34.92 a second, 8 late, 0 dropped, 0 gaps in the sound, 18.5 KB free in the chip (16.2 at the least). Per scene: SCOUT.md.
+- Fault 3, **seen by a person**: coloured flashes over the whole picture at 296 to 303 s, the start of scene 11. Release 0.1.1 has them too. In that zoom shapes are up to 10^14 pixels
+  wide with the camera in a hole of them. Their product with the camera lost the digits that say where the hole is: the distance in the middle of the picture, 0.5 for every shape,
+  came out as 98 or -16. About 62,000 draws of scene 11 were wrong that way, and some of them covered the picture. The original has the same loss but shows no flash.
+- Repair (`nearer` in `main/show.c`): a huge shape of one colour with no edge near the view is made small round the middle of the view, which gives the same picture. Compared with 280
+  pictures of the original from 295 to 304 s: the only pictures of one flat colour left are at the white moment where the original has them too. It costs 1 to 2 ms a picture, beside the drawing.
+- `host/compare.c` counts those shapes in scene 11 as far from the original's corners. That is meant: only their edges outside the picture moved.
+- 270 to 330 s on the badge after the repair: scene 11 at 30.0 a second, 21.6 ms, 0 late, 0 dropped; vector test 0 wrong. The panel's own pictures at 296.6, 298.1, 300.3 and 302 s are
+  clean, and the person who saw the flashes saw none.
+- All 14,230 pictures of the show at 30 a second on the PC, looked through for single pictures that are unlike both neighbours: none is a flash (six found, all of them moving patterns).
+- Not on the badge yet: the whole show with this repair.
 
 ## Lessons for the skill
 
