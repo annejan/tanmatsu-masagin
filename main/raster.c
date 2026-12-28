@@ -771,7 +771,28 @@ static inline __attribute__((always_inline)) void play_of(raster_work_t *w, cons
     }
 }
 static FASTMEM void play_flat(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_of(w, k, l, end, out, FLAT); }
-static FASTMEM void play_shaded(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_of(w, k, l, end, out, SHADED); }
+// A shaded shape: its long runs as they are, and of each row its single pixels together, by eight, but only the blocks that have one.
+static FASTMEM void play_shaded(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) {
+    const uint32_t alpha = k->alpha; uint16_t *const v = w->part_of + LEAD;
+    while (l < end) {
+        const uint32_t row = *l >> 25; uint16_t *const p = out + row * PANEL_W + BORDER, *const c = w->shade[row] + BORDER; const uint32_t *const h = w->have[row], *const see = w->see ? w->see[row] : NULL; uint32_t blocks[2] = {0, 0};
+        for (; l < end && *l >> 25 == row; l++) {
+            const int x = *l & 511, e = *l >> 9 & 511; const uint32_t cov = *l >> 18 & 127;
+            if (e - x > 1) { play_of(w, k, l, l + 1, out, SHADED); continue; }
+            const uint32_t bit = 1u << (x & 31); if (see && !(see[x >> 5] & bit)) continue;
+            if (!(h[x >> 5] & bit)) {
+                if (x + 1 < VIEW_W && h[(x + 1) >> 5] >> ((x + 1) & 31) & 1) c[x] = c[x + 1];
+                else if (x && h[(x - 1) >> 5] >> ((x - 1) & 31) & 1) c[x] = c[x - 1];
+                else gap(w, k, p, (int)row, x);
+            }
+            v[x] = (uint16_t)((cov * alpha + 32) >> 6); const int b = (x + LEAD) >> 3; blocks[b >> 5] |= 1u << (b & 31);
+        }
+        for (int i = 0; i < 2; i++) for (uint32_t m = blocks[i]; m;) {
+            const int b = first_bit(m); int n = 1; m &= m - 1; while (b + n < 32 && m >> (b + n) & 1) { m &= m - 1; n++; }
+            const int at = (i * 32 + b) * 8 - LEAD; vec_mix_by(p + at, c + at, v + at, n);
+        }
+    }
+}
 static FASTMEM void play_other(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_of(w, k, l, end, out, OTHER); }
 
 static inline bool opaque(const cmd_t *c) { return !c->nothing && !c->mode && !c->mask_write && !c->mask_read && !c->veiled && c->alpha == 64; }
