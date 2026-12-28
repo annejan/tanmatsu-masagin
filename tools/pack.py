@@ -104,7 +104,7 @@ class Mesh:
         c = s.get('ffff'); n = s.get('I'); self.v = s.arr('<f4', 3 * n).reshape(-1, 3)[:, :2]
         self.nv = n; m = s.get('I'); self.uv = s.arr('<u2', 2 * m).reshape(-1, 2).astype(np.float32) / 65535
         k = s.get('I'); self.col = s.arr('<u4', k) if k else None; f = s.get('I'); self.f = s.arr('<u2', 3 * f).reshape(-1, 3).astype(np.int64)
-        self.alpha = c[3] < 1 or (k and bool(((self.col >> 24) != 255).any())); self.hsla = (0, 0, 1, 1) if k else (*hsl(*c[:3]), c[3])
+        self.alpha = c[3] < 1 or (k and bool(((self.col >> 24) != 255).any())); self.hsla = (1, 1, 1, 1) if k else (*hsl(*c[:3]), c[3])
         if k and (self.col == self.col[0]).all():      # one colour for all corners is a flat mesh, but the constant colour stays white
             self.flat = int(self.col[0]); self.gouraud = False
         else: self.flat = 0xffffffff; self.gouraud = bool(k)
@@ -181,7 +181,7 @@ def main():
         p = np.array(run()[:-1]); n = len(p); step = 1
         while step < 256:
             k = np.append(np.arange(0, n - 1, step * 2), n - 1)
-            if len(k) < 3 or abs(np.interp(np.arange(n), np.linspace(0, n - 1, len(k)), np.interp(np.linspace(0, n - 1, len(k)), np.arange(n), p)) - p).max() > .0015: break
+            if len(k) < 3 or abs(np.interp(np.arange(n), np.linspace(0, n - 1, len(k)), np.interp(np.linspace(0, n - 1, len(k)), np.arange(n), p)) - p).max() > .0001: break
             step *= 2
         cnt = max(2, len(np.append(np.arange(0, n - 1, step), n - 1))); q = np.interp(np.linspace(0, n - 1, cnt), np.arange(n), p)
         o = len(samples); samples.extend(q.tolist()); return o, cnt, n * SPF
