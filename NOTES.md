@@ -130,7 +130,10 @@ The release build was installed from the app repository, with `/sd/masagin` remo
 - 270 to 330 s on the badge after the repair: scene 11 at 30.0 a second, 21.6 ms, 0 late, 0 dropped; vector test 0 wrong. The panel's own pictures at 296.6, 298.1, 300.3 and 302 s are
   clean, and the person who saw the flashes saw none.
 - All 14,230 pictures of the show at 30 a second on the PC, looked through for single pictures that are unlike both neighbours: none is a flash (six found, all of them moving patterns).
-- Not on the badge yet: the whole show with this repair.
+
+**2026-12-28, 23:50 to 23:59, 0.1.2** (tag v0.1.2, TEST build): the whole show, silent. 16,521 pictures in 474.3 s, 34.83 a second, 9 late, 0 dropped, 0 gaps in the sound, no error in the log;
+29 seconds under 20 pictures a second. The panel's own pictures at 62.9, 283, 297.4, 298.1, 299.6 and 352.8 s are clean. Volume keys pressed by a person during the run came through (67 to 100).
+The release build of the same commit is on the badge, in AppFS and on the card, read back and compared; it was not started there yet.
 
 ## Lessons for the skill
 
