@@ -12,7 +12,7 @@
     "64x64": "icon64.png"
   },
   "author": "Neuro and Farbrausch (Masagin), Leonard Ritter (Linux port) - Tanmatsu port by Anne Jan Brouwer",
-  "license_type": "MIT for the player only - the show belongs to its authors",
+  "license_type": "MIT for the player only - the show belongs to its authors and has no licence",
   "license_file": "LICENSE",
   "application": [
     {

@@ -6,29 +6,82 @@ at 360 MHz and no GPU. All sixteen scenes, the whole music, and the makers' own 
 
 The badge has its own small player and a software renderer in C. Every edge is smoothed by the area that it covers, in the
 full 800x480 with the original's black borders. The music is the clock: when a picture takes too long there are fewer of them, and
-the show stays in time. The original's glow is in the seven scenes that have time for it; its motion blur is not there.
+the show stays in time. On the badge that is 30 a second on average, and about 15 in parts of scenes 7, 9, 10 and 15. The original's glow is in the seven scenes that have time for it; its motion blur is not there.
 
 Esc or the power button leaves, the volume keys work, and headphones do too.
 
-## Build and run
+## Get it on the badge
 
-Needs ESP-IDF v6.0.2, and for the show's files git, make, g++ and python3 with numpy.
+The app and the show are two things. The app is in the [releases](https://github.com/annejan/tanmatsu-masagin/releases) as
+`masagin-tanmatsu.bin`. The show is not: it is its authors' work, and a script on your PC makes its three files from Leonard Ritter's
+repository. The script was tried on Ubuntu 24.04 and on openSUSE; not on a Mac or on Windows.
+
+**1. The show's files.** Needs git, make and python3 with numpy, PyOpenGL and the GLU library. On Debian and Ubuntu:
 
 ```
-git submodule update --init
-tools/fetch.sh                      # gets the show, builds its content, packs it into work/
-make build DEVICE=tanmatsu RELEASE=1
-make install DEVICE=tanmatsu RELEASE=1
+sudo apt install git make python3-numpy python3-opengl libglu1-mesa
 ```
 
-Copy `work/loader.dat`, `work/masagin.dat` and `work/masagin.ogg` to `/sd/masagin/` on the card.
+```
+git clone --recurse-submodules https://github.com/annejan/tanmatsu-masagin
+cd tanmatsu-masagin
+tools/fetch.sh
+```
+
+It gets commit `f034514` of https://github.com/paniq/masagin, builds the shapes with that repository's own tools, and packs them: `work/loader.dat`,
+`work/masagin.dat` and `work/masagin.ogg`, 13 MB together. That takes some minutes.
+At the end it says whether they are
+the same files as those that ran on the badge.
+
+**2. Copy the three files to the folder `masagin` on the SD card.** With a card reader, or over USB as below.
+
+**3. The app, over USB.** Badgelink is the badge's own tool for this. Needs python3 with venv (`python3-venv` on Debian and Ubuntu):
+
+```
+git clone https://github.com/badgeteam/esp32-component-badgelink badgelink
+python3 -m venv badgelink/tools/.venv
+badgelink/tools/.venv/bin/pip install -r badgelink/tools/requirements.txt
+```
+
+Connect the badge and press the purple diamond in its launcher. Then, with the downloaded `masagin-tanmatsu.bin` in this folder:
+
+```
+bl=badgelink/tools/badgelink.sh
+$bl fs mkdir /sd/masagin
+for f in loader.dat masagin.dat masagin.ogg; do $bl fs upload /sd/masagin/$f work/$f; done
+$bl appfs upload com.annejan.masagin Masagin 1 masagin-tanmatsu.bin
+$bl start com.annejan.masagin
+```
+
+If the badge is not found on Linux, `badgelink/tools/60-badgelink.rules` is the udev rule that gives you access to it.
+
+## Build the app
+
+Needs [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v6.0.2/esp32p4/get-started/) v6.0.2, installed for the esp32p4. Put the path of its folder in a file `.IDF_PATH` here.
+
+```
+echo /path/to/esp-idf > .IDF_PATH
+make build RELEASE=1       # build/tanmatsu-release/application.bin, no log or console
+make install RELEASE=1     # builds, and installs over badgelink (step 3 above); never over a serial port
+```
+
+Without `RELEASE=1` it logs to the console and to `/sd/masagin/log.txt`.
 `make build TEST=1` is a silent build for a badge with nobody at it: see the top of `main/main.c`.
 
 On a PC: `host/play.c` draws the show with the same code, `host/check.sh` compares it with the original's pictures, and
-`host/rv/` runs the badge's own machine code in a simulator. SCOUT.md has what was counted and measured, NOTES.md how it was made.
+`host/rv/` runs the badge's own machine code in a simulator, which belongs to another port and is not published. SCOUT.md has what was counted and measured, NOTES.md how it was made.
+
+## Who made it
+
+The show's own credits, as it spells them: "in order of appearance" **paniq, chaos, kb, faith, pittip, cp, tournesol**; "thanks to" steeler, temis,
+scamp, leia, exoticorn, docd. Its opening says "a farbrausch neuro production", presented by Nvision 08, Breakpoint and scene.org.
+Leonard Ritter is paniq.
 
 ## Whose work this is
 
 The show is by its authors, and so are the shapes, the script and the music. They are not in this repository, and no licence comes with them.
 The player and the renderer here are new and under the MIT licence; no source file of the original is in them. They do follow what the original does, step
-by step, and that was learned by reading it. LICENSE has the rest: stb_vorbis (public domain), unscii-16 (CC0-1.0), tanmatsu-port-kit (MIT).
+by step, and that was learned by reading it. The icons are cut out of a picture of the show.
+LICENSE has the rest: stb_vorbis (public domain), unscii-16 (CC0-1.0), tanmatsu-port-kit (MIT), and what comes with ESP-IDF.
+
+This port is not made or endorsed by Neuro or Farbrausch.

@@ -8,6 +8,8 @@ to Linux and Vulkan in 2026: https://github.com/paniq/masagin.
    the files loader.dat, masagin.dat and masagin.ogg, the pictures of it, and
    the app's icons, which are cut out of one. The source that they were made from
    carries no licence. Nothing here gives a licence for them.
+   The three files are not in this repository and not in its releases;
+   tools/fetch.sh makes them from that source.
 
 2. The player and the renderer in this repository are new, written for the
    badge, and hold none of the original's source files. They are under the MIT
@@ -17,6 +19,22 @@ to Linux and Vulkan in 2026: https://github.com/paniq/masagin.
 3. stb_vorbis by Sean Barrett is in the public domain. The letters of the error
    screen are unscii-16 by Viznut (http://viznut.fi/unscii/), in the public
    domain (CC0-1.0).
+
+4. The badge's support package (badgeteam/badge-bsp and the components that it
+   needs, fetched by the build) is under the MIT licence: copyright (c) 2025
+   Nicolai Electronics, badge-bsp also (c) 2024 Orange-Murker. Among them,
+   under other licences: Espressif's components for the display panel,
+   copyright (c) Espressif Systems (Shanghai) CO LTD, under Apache-2.0; bmi270,
+   copyright (c) 2025 Nicolai Electronics and (c) 2023 Bosch Sensortec GmbH,
+   under the BSD 3-Clause licence.
+
+5. ESP-IDF v6.0.2 (Espressif Systems) is under the Apache License 2.0, with
+   parts under MIT (FreeRTOS), BSD licences (the C library) and ISC. The
+   compiler's runtime library (libgcc) is under GPL-3.0-or-later with the GCC
+   Runtime Library Exception 3.1. The texts are with ESP-IDF:
+   https://github.com/espressif/esp-idf/tree/v6.0.2 and in each component.
+
+This port is not made or endorsed by Neuro or Farbrausch.
 
 MIT License
 

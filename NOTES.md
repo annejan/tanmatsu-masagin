@@ -2,7 +2,7 @@
 
 ## What was asked
 
-- 2026-12-28: scout the show; then port it for real and make it fit for release.
+- 2026-12-28: scout the show, then port it for real, to show its makers their work on this badge. Not a competition entry.
 - True to the original comes before quick. Smooth edges and the show's own colours come before extra effects. The credits scene is shown
   complete. No logo and no effects of ours in the show.
 - Pictures are dropped rather than time lost.
@@ -27,7 +27,7 @@
 
 ## Badge protocol
 
-The badge is shared. No esptool and no `idf.py flash` on its ports.
+No esptool and no `idf.py flash` on its ports.
 
 What to put on the badge for a run:
 
@@ -88,6 +88,12 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
   The badge was released with the app still running. Keep the ELF beside every binary that is kept for the badge.
 - 7165d71's normal build (`build/tanmatsu`) has not run on a badge; its TEST build has.
 
+**2026-12-28, watched by a person**: the whole show with glow (the TEST build of 7165d71, with its music) and the whole show of 9406824's normal build, which went back to the
+launcher by itself at the end. No fault was noticed. The normal build of 7165d71 is installed since; the RELEASE build has not run on a badge.
+
+**2026-12-28, for 0.1.0**: `tools/fetch.sh` also needs PyOpenGL and GLU, which the README did not say; it stopped with 97 failures on a clean Ubuntu 24.04. It asks for them first now,
+and compares its three files with the ones that ran on the badge.
+
 ## Lessons for the skill
 
 - A cost model that was fitted to another port gave each scene's mean to 0.8 to 1.3 times. Divide measured by simulated once for each scene after the first badge run, and use that factor for what comes later. Source: SCOUT.md, table. Badge: the first run yes, the use of the factor not yet. Belongs: diagnostics.md.
@@ -106,3 +112,4 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
 - 565 blending: add half before the shift (`(d * (64 - k) + s * k + 32) >> 6` on both masks at once). Floor and ceiling apart keep equal colours equal too, but shift every see-through colour by one step. Source: main/raster.c, mix(). Badge: no. Belongs: display.md.
 - Keep the ELF with each fallback binary. `badge_recover` needs the ELF of the build that runs, and a rebuild took three minutes of a 15-minute slot. Source: Builds, second run. Badge: yes. Belongs: unattended.md.
 - An effect of 7 ms can cost half the pictures: with whole refreshes of 16.7 ms a scene went from 52 to 30 a second. Judge it by the slowest second and by eye, and not by the mean only. Source: SCOUT.md, second run. Badge: yes. Belongs: display.md.
+- Try the README in a clean container before a release (`docker run ubuntu:24.04`, only the packages that it names). The fresh clone on the port's own PC passed where the container failed: two Python packages were missing in the README. Source: Builds, for 0.1.0. Badge: not needed. Belongs: releasing.md.
