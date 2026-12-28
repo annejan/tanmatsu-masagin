@@ -110,7 +110,7 @@ static void not_whole(const char *name, const char *what) { static char m[320]; 
 static int pace_next(uint32_t us) {
     static uint32_t last[4]; static int at, hold = 1; last[at++ & 3] = us; uint32_t a = 0, b = 0;
     for (int i = 0; i < 4; i++) { if (last[i] > a) { b = a; a = last[i]; } else if (last[i] > b) b = last[i]; }
-    const float period = (float)panel_period_us; const int need = (int)ceilf(((float)b + 800) / period), safe = (int)ceilf(((float)a + 2500) / period);
+    const float period = (float)panel_period_us; const int need = (int)ceilf(((float)b + 400) / period), safe = (int)ceilf(((float)a + 2500) / period);
     if (need > hold) hold = need;
     else if (safe < hold) hold = safe;
     return hold;

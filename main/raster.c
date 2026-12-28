@@ -51,15 +51,15 @@ struct raster {
     const show_draw_t *draw; int draws; uint16_t bg; part_t part[RASTER_PARTS]; cmd_t cmd[MAX_CMDS];
 };
 // a strip where shaded shapes have others on top: first all runs in a list, then what stays visible, then the pixels
-typedef struct { uint32_t cover[STRIP_ROWS][WORDS], seen[SEEN][STRIP_ROWS][WORDS], list[LIST]; } more_t;
+typedef struct { uint32_t cover[STRIP_ROWS][WORDS], seen[SEEN][STRIP_ROWS][WORDS], list[LIST]; uint16_t tint[3], part[3][512]; } more_t;       // part: one full channel by coverage, for the colour in tint
 struct raster_work {
     more_t *more;
     int32_t acc[STRIP_ROWS][VIEW_W + 2]; uint32_t mark[STRIP_ROWS][WORDS]; uint32_t rows; int left, right;      // the rows and the columns (in 1/128) that the shape in hand touched
-    _Alignas(4) uint8_t mask[STRIP_ROWS][MASK_W]; bool masked; uint32_t flips, touched;      // flips: the rows with pixels to turn at the next flush
+    _Alignas(4) uint8_t mask[STRIP_ROWS][MASK_W]; bool masked; uint32_t flips, touched; int flip_left, flip_right;      // the rows and the blocks of eight pixels where pixels are to be turned at the next flush
     int strip;
     _Alignas(16) uint16_t shade[STRIP_ROWS][PANEL_W]; uint8_t veil[STRIP_ROWS][VIEW_W];      // colours of a shaded shape, and its alpha where that changes
     uint32_t have[STRIP_ROWS][WORDS];                                        // which of them are there
-    uint16_t filled, part[129];                          // the channels that something was painted in; a full channel by coverage
+    uint16_t filled; const uint16_t *part;                // the channels that something was painted in; the table in hand
     const uint32_t (*see)[WORDS];                       // what is visible of the shape in hand, or NULL
     int used; bool full;                                // of the list
 };
@@ -509,7 +509,7 @@ static inline __attribute__((always_inline)) void paint(raster_work_t *w, const 
         return;
     }
     if (how == CLEAN) {          // a full channel added where that channel is still empty
-        if (e - x == 1) p[x] |= w->part[64 + cov]; else for (const uint32_t c = cov == 64 ? color : w->part[64 + cov]; x < e; x++) p[x] |= c;
+        if (e - x == 1) p[x] |= w->part[cov]; else for (const uint32_t c = cov == 64 ? color : w->part[cov]; x < e; x++) p[x] |= c;
         return;
     }
     if (how == LOGIC) {          // here alpha is what is kept
@@ -540,6 +540,7 @@ static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, cons
     uint32_t *l = how == LIST_IT ? w->more->list + w->used : NULL, *const end = how == LIST_IT ? w->more->list + LIST : NULL;
 #define PUT(x, e) { if (how == LIST_IT) { if (l < end) *l++ = RUN(r, x, e, cov); else w->full = true; } else paint(w, k, p, r, x, e, cov, how, color, alpha); }
 #define COVER (how == FLIP ? (((uint32_t)(sum < 0 ? -sum : sum) + 128) >> 8) : (((uint32_t)(sum < 0 ? -sum : sum) + 512) >> 10))
+    const uint16_t *const part = how == CLEAN ? w->part : NULL;
     const int first = w->left < 128 ? 0 : (w->left - 128) >> 12; int until = ((w->right + 384) >> 12) + 1; if (until > WORDS) until = WORDS;      // a cell of room for the rounding
     w->left = VIEW_W * 128; w->right = 0;
     for (int r = 0; rows; rows >>= 1, r++) {
@@ -554,7 +555,7 @@ static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, cons
                 int32_t *c = acc + x;           // cells side by side: a pixel each, and the last one begins what comes after it
                 if (how == CLEAN) {
                     const uint32_t rest = ~m; const int n = rest ? first_bit(rest) : 32; m = rest ? m >> n : 0; int32_t *const last = c + n - 1;
-                    for (uint16_t *d = p + x; c < last; c++, d++) { sum += *c; *c = 0; uint32_t z = (uint32_t)((sum + 512) >> 10) + 64; if (z > 128) z = 128; *d |= w->part[z]; }
+                    sum += 512; for (uint16_t *d = p + x; c < last; c++, d++) { sum += *c; *c = 0; *d |= *(const uint16_t *)((const char *)part + ((uint32_t)sum >> 9 & 1022)); } sum -= 512;
                     sum += *c; *c = 0; cov = COVER; if (cov > 64) cov = 64;
                     from = c - acc; x = from + 1; continue;
                 }
@@ -573,7 +574,12 @@ static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, cons
     if (how == LIST_IT) w->used = l - w->more->list;
 }
 static FASTMEM void rows_flat(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLAT); }
-static FASTMEM void rows_clean(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { for (int i = 0; i <= 64; i++) w->part[64 - i] = w->part[64 + i] = mix(0, k->color, i); rows_of(w, k, rows, out, CLEAN); }
+// A table for each channel: the colour by the area under the edges, up to four times a whole pixel in both directions.
+static FASTMEM void rows_clean(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) {
+    const int n = k->color & 0xf800 ? 0 : k->color & 0x7e0 ? 1 : 2; uint16_t *const t = w->more->part[n]; w->part = t;
+    if (w->more->tint[n] != k->color) { w->more->tint[n] = k->color; for (int i = 0; i <= 256; i++) t[i & 511] = t[-i & 511] = mix(0, k->color, i < 64 ? i : 64); }
+    rows_of(w, k, rows, out, CLEAN);
+}
 static FASTMEM void rows_logic(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, LOGIC); }
 static FASTMEM void rows_shaded(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, SHADED); }
 static FASTMEM void rows_other(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, OTHER); }
@@ -582,12 +588,17 @@ static FASTMEM void rows_other(raster_work_t *w, const cmd_t *k, uint32_t rows, 
 // Whole pixels are turned at once, parts of pixels are gathered in the buffer of the shaded shapes.
 static inline bool flips(const raster_work_t *w, const cmd_t *k) { return k->kind == K_TABLE && k->logic && k->keep == 0xffff && k->color == 0xffff && !k->mask_write && !(k->mask_read && w->masked); }
 static FASTMEM void rows_flip(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLIP); }
-static FASTMEM void flush(raster_work_t *w, uint16_t *out) { for (int r = 0; w->flips; w->flips >>= 1, r++) if (w->flips & 1) vec_flip(out + r * PANEL_W, w->shade[r], PANEL_W / 8); }
+static FASTMEM void flush(raster_work_t *w, uint16_t *out) { for (int r = 0; w->flips; w->flips >>= 1, r++) if (w->flips & 1) vec_flip(out + r * PANEL_W + w->flip_left * 8, w->shade[r] + w->flip_left * 8, w->flip_right - w->flip_left); }
 
 static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int strip, uint16_t *out) {
     const cmd_t *k = &q->cmd[cmd];
     uint32_t rows = w->rows; w->rows = 0; if (!rows) return;
-    if (flips(w, k)) { for (uint32_t r = rows & ~w->flips; r; r &= r - 1) memset(w->shade[first_bit(r)], 0, sizeof w->shade[0]); w->flips |= rows; w->filled = 0xffff; rows_flip(w, k, rows, out); return; }
+    if (flips(w, k)) { const int a = (w->left < 128 ? 0 : (w->left >> 7) - 1) + BORDER, b = (w->right >> 7) + 2 + BORDER; if (!w->flips) { w->flip_left = PANEL_W / 8; w->flip_right = 0; }
+        if (a >> 3 < w->flip_left) w->flip_left = a >> 3;
+        if ((b >> 3) + 1 > w->flip_right) w->flip_right = (b >> 3) + 1 > PANEL_W / 8 ? PANEL_W / 8 : (b >> 3) + 1;
+        for (uint32_t r = rows & ~w->flips; r; r &= r - 1) memset(w->shade[first_bit(r)], 0, sizeof w->shade[0]);
+        w->flips |= rows; w->filled = 0xffff; rows_flip(w, k, rows, out); return;
+    }
     flush(w, out);
     if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = 0; w->strip = strip; shade(w, k, strip, rows); }
     const bool masks = k->mask_write || (k->mask_read && w->masked), clean = k->kind == K_TABLE && k->logic && k->mode == 1 && !masks && !(w->filled & k->color);
@@ -720,7 +731,7 @@ void raster_begin(raster_t *q, const show_draw_t *d, int n, uint32_t bg) {
 
 uint32_t raster_work_size(void) { return sizeof(raster_work_t); }
 uint32_t raster_more_size(void) { return sizeof(more_t); }
-void raster_work_init(raster_work_t *w, void *more) { memset(w, 0, sizeof *w); w->more = more; w->left = VIEW_W * 128; }
+void raster_work_init(raster_work_t *w, void *more) { memset(w, 0, sizeof *w); w->more = more; memset(w->more->tint, 0, sizeof w->more->tint); w->left = VIEW_W * 128; }
 raster_stats_t raster_stats(const raster_t *q) {
     raster_stats_t s = {0}; for (int i = 0; i < RASTER_PARTS; i++) { const raster_stats_t *p = &q->part[i].st; s.edges += p->edges; s.pieces += p->pieces; s.dropped += p->dropped; s.triangles += p->triangles; s.vertices += p->vertices; s.meshes += p->meshes; } return s;
 }

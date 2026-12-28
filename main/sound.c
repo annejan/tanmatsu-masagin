@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
@@ -43,7 +44,7 @@ static void ahead_task(void *arg) {
         if (made - played > RING - 2 * BLOCK) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }
         xSemaphoreTake(lock, portMAX_DELAY); produce(); xSemaphoreGive(lock); if (!(++n & 63)) vTaskDelay(1);
     }
-    ahead = NULL; vTaskDelete(NULL);
+    ahead = NULL; vTaskSuspend(NULL);       // the app leaves by a restart
 }
 static void sound_task(void *arg) {
     (void)arg; static int16_t block[BLOCK * 2]; i2s_chan_info_t info = {0}; i2s_channel_get_info(i2s, &info); const int dma = (int)(info.total_dma_buf_size / 4);
@@ -73,7 +74,7 @@ bool sound_start(float from, bool silent) {
     bsp_input_read_action(BSP_INPUT_ACTION_TYPE_AUDIO_JACK, &phones); volume = launcher_volume(); run = true; bsp_audio_set_volume(quiet ? 0 : (float)volume);
     if (!ring && !(ring = heap_caps_aligned_alloc(128, RING * 4, MALLOC_CAP_SPIRAM))) return false;
     if (!lock && !(lock = xSemaphoreCreateMutex())) return false;
-    if (xTaskCreatePinnedToCore(ahead_task, "ahead", 12288, NULL, 1, &ahead, 1) != pdPASS) return false;
+    if (xTaskCreatePinnedToCoreWithCaps(ahead_task, "ahead", 16384, NULL, 1, &ahead, 1, MALLOC_CAP_SPIRAM) != pdPASS) return false;
     if (xTaskCreatePinnedToCore(sound_task, "sound", 12288, NULL, 20, &task, 1) != pdPASS) return false;
     apply(); return true;
 }
