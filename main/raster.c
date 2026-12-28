@@ -176,26 +176,42 @@ static void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, con
 }
 
 static const float SCALE[4] = {31 * 2048 / 255.f, 63 * 1024 / 255.f, 31 * 2048 / 255.f, 64 * 256 / 255.f};
+typedef struct { float C, R, W, z[4]; } sv_t;        // a corner before the division by depth, with its colour
+static sv_t between(const sv_t *a, const sv_t *b, float t) { sv_t o = {a->C + (b->C - a->C) * t, a->R + (b->R - a->R) * t, a->W + (b->W - a->W) * t, {0}}; for (int j = 0; j < 4; j++) o.z[j] = a->z[j] + (b->z[j] - a->z[j]) * t; return o; }
+// A triangle that comes nearer at one corner than at another is split until each part is flat enough for colours that change evenly on the screen.
+static bool shade_triangle(part_t *p, cmd_t *k, const sv_t *v, int depth) {
+    float c[3], r[3], wl = v[0].W, wh = wl; for (int j = 0; j < 3; j++) { float w = 1 / v[j].W; c[j] = v[j].C * w; r[j] = v[j].R * w; wl = fminf(wl, v[j].W); wh = fmaxf(wh, v[j].W); }
+    float lo = fminf(r[0], fminf(r[1], r[2])), hi = fmaxf(r[0], fmaxf(r[1], r[2])), l = fminf(c[0], fminf(c[1], c[2])), g = fmaxf(c[0], fmaxf(c[1], c[2]));
+    if (hi <= 0 || lo >= PANEL_H || g <= 0 || l >= VIEW_W) return true;
+    if (wh > wl * 1.2f && depth < 12 && (hi - lo > 6 || g - l > 6)) {
+        int e = 0; float most = 0; for (int j = 0; j < 3; j++) { float a = v[j].W, b = v[(j + 1) % 3].W, q = a > b ? a / b : b / a; if (q > most) { most = q; e = j; } }
+        const sv_t *a = &v[e], *b = &v[(e + 1) % 3], *z = &v[(e + 2) % 3]; sv_t m = between(a, b, (sqrtf(a->W * b->W) - a->W) / (b->W - a->W)), one[3] = {*a, m, *z}, two[3] = {m, *b, *z};
+        return shade_triangle(p, k, one, depth + 1) && shade_triangle(p, k, two, depth + 1);
+    }
+    float x1 = r[1] - r[0], x2 = r[2] - r[0], y1 = c[1] - c[0], y2 = c[2] - c[0], det = x1 * y2 - x2 * y1; if (fabsf(det) < 1e-4f) return true;
+    tri_t *n = take(p, sizeof *n); if (!n) return false; det = 1 / det;
+    for (int j = 0; j < 4; j++) {
+        const float z0 = v[0].z[j], a = v[1].z[j] - z0, b = v[2].z[j] - z0; n->dr[j] = (a * y2 - b * y1) * det; n->dc[j] = (b * x1 - a * x2) * det; n->base[j] = z0 - n->dr[j] * r[0] - n->dc[j] * c[0] + (j == 3 ? 128 : 0);
+    }
+    int o0 = 0, o1 = 1, o2 = 2, x; if (r[o1] < r[o0]) { x = o0; o0 = o1; o1 = x; } if (r[o2] < r[o1]) { x = o1; o1 = o2; o2 = x; } if (r[o1] < r[o0]) { x = o0; o0 = o1; o1 = x; }
+    n->r[0] = r[o0]; n->r[1] = r[o1]; n->r[2] = r[o2]; n->c[0] = c[o0]; n->c[1] = c[o1]; n->c[2] = c[o2];
+    n->k02 = (n->c[2] - n->c[0]) / (n->r[2] - n->r[0]); n->k01 = n->r[1] > n->r[0] ? (n->c[1] - n->c[0]) / (n->r[1] - n->r[0]) : 0; n->k12 = n->r[2] > n->r[1] ? (n->c[2] - n->c[1]) / (n->r[2] - n->r[1]) : 0;
+    for (int s = lo < 0 ? 0 : (int)lo / STRIP_ROWS, e = hi >= PANEL_H ? STRIPS - 1 : (int)hi / STRIP_ROWS; s <= e; s++) { tref_t *z = take(p, sizeof *z); if (!z) return false; z->t = n; z->next = k->tris[s]; k->tris[s] = z; }
+    return true;
+}
 static void shaded(raster_t *q, part_t *p, cmd_t *k, const show_mesh_t *m, const float *h, const float *color) {
-    const uint16_t *t = q->tri + m->triangle * 3; const show_vertex_t *v = q->vertex + m->vertex; p->st.triangles += m->triangles;
-    k->tris = take(p, STRIPS * sizeof *k->tris); if (!k->tris) return; memset(k->tris, 0, STRIPS * sizeof *k->tris);
+    const uint16_t *t = q->tri + m->triangle * 3; const show_vertex_t *v = q->vertex + m->vertex; float scale[4]; for (int j = 0; j < 4; j++) scale[j] = color[j] * SCALE[j];
+    k->tris = take(p, STRIPS * sizeof *k->tris); if (!k->tris) return; memset(k->tris, 0, STRIPS * sizeof *k->tris); p->st.triangles += m->triangles;
     for (uint32_t i = m->triangles; i--;) {
-        const uint16_t *f = t + i * 3; float c[3], r[3]; bool bad = false;
-        for (int j = 0; j < 3; j++) { float W; project(h, v[f[j]].x, v[f[j]].y, &c[j], &r[j], &W); if (W < NEAR) bad = true; c[j] /= W; r[j] /= W; }
-        if (bad) continue;
-        float lo = fminf(r[0], fminf(r[1], r[2])), hi = fmaxf(r[0], fmaxf(r[1], r[2])), l = fminf(c[0], fminf(c[1], c[2])), g = fmaxf(c[0], fmaxf(c[1], c[2]));
-        if (hi <= 0 || lo >= PANEL_H || g <= 0 || l >= VIEW_W) continue;
-        float x1 = r[1] - r[0], x2 = r[2] - r[0], y1 = c[1] - c[0], y2 = c[2] - c[0], det = x1 * y2 - x2 * y1; if (fabsf(det) < 1e-4f) continue;
-        tri_t *n = take(p, sizeof *n); if (!n) return; det = 1 / det;
-        for (int j = 0; j < 4; j++) {
-            float z[3], u = color[j] * SCALE[j]; for (int e = 0; e < 3; e++) z[e] = (v[f[e]].argb >> (j == 3 ? 24 : 16 - 8 * j) & 255) * u;
-            float a = z[1] - z[0], b = z[2] - z[0]; n->dr[j] = (a * y2 - b * y1) * det; n->dc[j] = (b * x1 - a * x2) * det; n->base[j] = z[0] - n->dr[j] * r[0] - n->dc[j] * c[0] + (j == 3 ? 128 : 0);
+        const uint16_t *f = t + i * 3; sv_t c[4]; int near = 0;
+        for (int j = 0; j < 3; j++) { const show_vertex_t *w = &v[f[j]]; project(h, w->x, w->y, &c[j].C, &c[j].R, &c[j].W); near += c[j].W < NEAR; for (int e = 0; e < 4; e++) c[j].z[e] = (w->argb >> (e == 3 ? 24 : 16 - 8 * e) & 255) * scale[e]; k->veiled |= w->argb < 0xfc000000u; }
+        if (near == 3) continue;
+        if (near) {
+            sv_t o[4]; int n = 0; for (int j = 0; j < 3; j++) { const sv_t *a = &c[j], *b = &c[(j + 1) % 3]; if (a->W >= NEAR) o[n++] = *a; if ((a->W < NEAR) != (b->W < NEAR)) { o[n] = between(a, b, (NEAR - a->W) / (b->W - a->W)); o[n++].W = NEAR; } }
+            if (n == 4) { sv_t two[3] = {o[0], o[2], o[3]}; if (!shade_triangle(p, k, two, 0)) return; }
+            memcpy(c, o, 3 * sizeof *c);
         }
-        for (int j = 0; j < 3; j++) k->veiled |= v[f[j]].argb < 0xfc000000u;
-        int o0 = 0, o1 = 1, o2 = 2, x; if (r[o1] < r[o0]) { x = o0; o0 = o1; o1 = x; } if (r[o2] < r[o1]) { x = o1; o1 = o2; o2 = x; } if (r[o1] < r[o0]) { x = o0; o0 = o1; o1 = x; }
-        n->r[0] = r[o0]; n->r[1] = r[o1]; n->r[2] = r[o2]; n->c[0] = c[o0]; n->c[1] = c[o1]; n->c[2] = c[o2];
-        n->k02 = (n->c[2] - n->c[0]) / (n->r[2] - n->r[0]); n->k01 = n->r[1] > n->r[0] ? (n->c[1] - n->c[0]) / (n->r[1] - n->r[0]) : 0; n->k12 = n->r[2] > n->r[1] ? (n->c[2] - n->c[1]) / (n->r[2] - n->r[1]) : 0;
-        for (int s = lo < 0 ? 0 : (int)lo / STRIP_ROWS, e = hi >= PANEL_H ? STRIPS - 1 : (int)hi / STRIP_ROWS; s <= e; s++) { tref_t *z = take(p, sizeof *z); if (!z) return; z->t = n; z->next = k->tris[s]; k->tris[s] = z; }
+        if (!shade_triangle(p, k, c, 0)) return;
     }
 }
 
@@ -348,7 +364,7 @@ static FASTMEM void span(raster_work_t *w, const cmd_t *k, uint16_t *p, int row,
         const uint16_t *c = w->shade[row]; const uint8_t *veil = k->veiled ? w->veil[row] : NULL;
         for (int j = x; j < e; j++) {                // mostly whole words of pixels that are there
             uint32_t h = w->have[row][j >> 5] >> (j & 31); if (h == 0xffffffffu >> (j & 31)) { j |= 31; continue; } if (h & 1) continue;
-            int a, b; if (!borrow(w, row, j, &a, &b)) { if (!w->touched) { w->touched = true; shade(w, k, w->strip, 0xffffffffu, true); } if (HAS(row, j)) continue; if (!borrow(w, row, j, &a, &b)) { w->shade[row][j] = p[j]; w->veil[row][j] = 0; continue; } }
+            int a, b; if (!borrow(w, row, j, &a, &b)) { if (!w->touched) { w->touched = true; shade(w, k, w->strip, 0xffffffffu, true); } if (HAS(row, j)) continue; if (!borrow(w, row, j, &a, &b)) { w->shade[row][j] = p[j]; w->veil[row][j] = 0; w->have[row][j >> 5] |= 1u << (j & 31); continue; } }
             w->shade[row][j] = w->shade[a][b]; w->veil[row][j] = w->veil[a][b];
         }
         uint32_t all = k->mode >= 3 ? cov : (cov * k->alpha + 32) >> 6;
@@ -405,26 +421,43 @@ static FASTMEM void rows_logic(raster_work_t *w, const cmd_t *k, uint32_t rows, 
 static FASTMEM void rows_other(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, OTHER); }
 
 static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int strip, uint16_t *out) {
-    const cmd_t *k = &q->cmd[cmd]; if (k->clear) { memset(w->mask, 0, sizeof w->mask); w->masked = true; }
+    const cmd_t *k = &q->cmd[cmd];
     uint32_t rows = w->rows; w->rows = 0; if (!rows) return;
-    if (k->nothing) { memset(w->mark, 0, sizeof w->mark); memset(w->acc, 0, sizeof w->acc); return; }
     if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = false; w->strip = strip; shade(w, k, strip, rows, false); }
     const bool masks = k->mask_write || (k->mask_read && w->masked);
     if (k->kind == K_FLAT && !masks) rows_flat(w, k, rows, out); else if (k->kind == K_TABLE && k->logic && !masks) rows_logic(w, k, rows, out); else rows_other(w, k, rows, out);
 }
 
-FASTMEM void raster_strip(raster_t *q, raster_work_t *w, int strip, uint16_t *out) {
-    for (int r = 0; r < STRIP_ROWS; r++) { uint16_t *p = out + r * PANEL_W; fill(p, BORDER, 0); fill(p + BORDER, VIEW_W, q->bg); fill(p + BORDER + VIEW_W, BORDER, 0); }
-    w->masked = false;
+// The last shape that covers the whole strip and lets nothing through: only pieces down the whole left side.
+static FASTMEM int hidden(const raster_t *q, int strip) {
+    int found = -1;
     for (int i = 0; i < RASTER_PARTS; i++) {
-        int cmd = -1;
+        int cmd = -1, sum = 0; bool whole = false;
         for (const chunk_t *k = q->part[i].first[strip]; k; k = k->next)
             for (const piece_t *p = k->p, *e = p + k->count; p < e; p++) {
-                if (p->r0 != p->r1) { add_edge(w, p); continue; }
-                if (cmd >= 0) resolve(q, w, cmd, strip, out);
-                cmd = p->c0;
+                if (p->r0 == p->r1) { if (whole && sum) found = cmd; cmd = p->c0; const cmd_t *c = &q->cmd[cmd]; sum = 0; whole = !c->nothing && !c->mode && !c->mask_write && !c->mask_read && !c->veiled && c->alpha == 64; continue; }
+                if (p->c0 | p->c1) whole = false; else if (p->r0 == 0 && p->r1 == STRIP_ROWS * 256) sum++; else if (p->r1 == 0 && p->r0 == STRIP_ROWS * 256) sum--; else whole = false;
             }
-        if (cmd >= 0) resolve(q, w, cmd, strip, out);
+        if (whole && sum) found = cmd;
+    }
+    return found;
+}
+FASTMEM void raster_strip(raster_t *q, raster_work_t *w, int strip, uint16_t *out) {
+    for (int r = 0; r < STRIP_ROWS; r++) { uint16_t *p = out + r * PANEL_W; fill(p, BORDER, 0); fill(p + BORDER, VIEW_W, q->bg); fill(p + BORDER + VIEW_W, BORDER, 0); }
+    w->masked = false; bool black = !q->bg;
+    const int first = hidden(q, strip);
+    for (int i = 0; i < RASTER_PARTS; i++) {
+        int cmd = -1; bool skip = false;
+        for (const chunk_t *k = q->part[i].first[strip]; k; k = k->next)
+            for (const piece_t *p = k->p, *e = p + k->count; p < e; p++) {
+                if (p->r0 != p->r1) { if (!skip) add_edge(w, p); continue; }
+                if (cmd >= 0 && !skip) resolve(q, w, cmd, strip, out);
+                cmd = p->c0; const cmd_t *c = &q->cmd[cmd];
+                if (c->clear) { memset(w->mask, 0, sizeof w->mask); w->masked = true; }
+                // what comes under a shape that covers the strip, and darkening what is black already
+                skip = c->nothing || (cmd < first && !c->mask_write) || (black && (c->mode == 2 || c->mode == 4)); if (!skip && !c->mask_write && (c->kind != K_FLAT || c->color)) black = false;
+            }
+        if (cmd >= 0 && !skip) resolve(q, w, cmd, strip, out);
     }
 }
 
