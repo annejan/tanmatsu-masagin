@@ -132,25 +132,51 @@ static inline float snap(float r) { return r > -1e6f && r < 1e6f ? (float)(int)(
 static inline int up(float v) { const int i = (int)v; return i + (v > (float)i); }       // the whole number above
 static inline void project(const float *h, float x, float y, float *C, float *R, float *W) { *C = x * h[0] + y * h[3] + h[6]; *R = x * h[1] + y * h[4] + h[7]; *W = x * h[2] + y * h[5] + h[8]; }
 
-static FASTMEM void outline(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h, bool flat) {
-    const show_point_t *v = q->point + m->point; const uint32_t *n = q->loop + m->loop; pen_t pen = {.s = s};
-    for (uint32_t l = 0; l < m->loops; v += n[l], l++) {
-        p->st.vertices += n[l];
-        if (flat) {
-            const float a = h[0], b = h[3], c = h[6], d = h[1] * 256, e = h[4] * 256, f = h[7] * 256; const show_point_t *w = v, *end = v + n[l];
-            for (; w < end; w++) { float R = w->x * d + w->y * e + f; corner(&pen, w->x * a + w->y * b + c, R > -1e7f && R < 1e7f ? (float)(int)(R < 0 ? R - .5f : R + .5f) : R, false); }
-        } else {                                       // with depth: what is nearer than NEAR is cut off
-            float C0, R0, W0; project(h, v[n[l] - 1].x, v[n[l] - 1].y, &C0, &R0, &W0);
-            for (uint32_t i = 0; i < n[l]; i++) {
-                float C, R, W; project(h, v[i].x, v[i].y, &C, &R, &W);
-                if ((W < NEAR) != (W0 < NEAR)) { float k = (NEAR - W0) / (W - W0), w = 1 / NEAR; corner(&pen, (C0 + (C - C0) * k) * w, snap((R0 + (R - R0) * k) * w), true); }
-                if (W >= NEAR) { float w = 1 / W; corner(&pen, C * w, snap(R * w), false); }
+// Most corners of a big shape are beside the picture, or less than a fifth of a pixel from the last one that counted: both are found before the
+// division by depth. An edge is left out when both its ends are above, below or right of the picture. What is left closes to a rounding: each edge
+// begins where the last one ended, and a corner that was passed over is joined before an edge is left out.
+typedef struct { float C, R, W, c, r, k; int side; bool open, over; } trace_t;      // the last corner before its division; c, r, k (r * 256, rounded): the end of the last edge, if open; over: C, R, W was passed over after that
+static inline __attribute__((always_inline)) int side_of(float C, float R, float W) { return (R <= 0) | (R >= PANEL_H * W) << 1 | (C >= VIEW_W * W) << 2; }
+static inline __attribute__((always_inline)) void trace(sink_t *s, trace_t *t, float C, float R, float W, bool flat) {
+    const int now = side_of(C, R, W);
+    if (now & t->side) {
+        if (t->over) { const float w = flat ? 1 : 1 / t->W; edge(s, t->c, t->k, t->C * w, snap(t->R * w)); t->over = false; }
+        t->open = false;
+    } else {
+        if (!t->open) { const float w = flat ? 1 : 1 / t->W; t->c = t->C * w; t->r = t->R * w; t->k = snap(t->r); t->open = true; }
+        if (fabsf(C - t->c * W) < .2f * W && fabsf(R - t->r * W) < .2f * W) t->over = true;
+        else { const float w = flat ? 1 : 1 / W, c = C * w, r = R * w, k = snap(r); edge(s, t->c, t->k, c, k); t->c = c; t->r = r; t->k = k; t->over = false; }
+    }
+    t->side = now; t->C = C; t->R = R; t->W = W;
+}
+static inline void trace_end(sink_t *s, trace_t *t) { if (t->over) { const float w = 1 / t->W; edge(s, t->c, t->k, t->C * w, snap(t->R * w)); } }
+// flat: no depth. cut: a part of the shape may be behind the camera, and what is nearer than NEAR is cut off.
+static inline __attribute__((always_inline)) void outline_of(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h, bool flat, bool cut) {
+    const float a = h[0], b = h[3], c = h[6], d = h[1], e = h[4], f = h[7], g = h[2], i = h[5], j = h[8]; const show_point_t *v = q->point + m->point; const uint32_t *n = q->loop + m->loop;
+#define AT(q) C = (q)->x * a + (q)->y * b + c; R = (q)->x * d + (q)->y * e + f; if (!flat) W = (q)->x * g + (q)->y * i + j;
+    for (uint32_t loops = m->loops; loops--; v += *n++) {
+        if (!*n) continue;
+        p->st.vertices += *n; const show_point_t *const end = v + *n; float C, R, W = 1; trace_t t = {.open = false}; AT(end - 1)
+        if (!cut) { t.C = C; t.R = R; t.W = W; t.side = side_of(C, R, W); for (const show_point_t *u = v; u < end; u++) { AT(u) trace(s, &t, C, R, W, flat); } }
+        else {
+            bool any = false; float C1 = 0, R1 = 0, W1 = 1;           // the first corner that is not cut off comes again at the end
+#define NEXT(c_, r_, w_) { if (any) trace(s, &t, c_, r_, w_, false); else { any = true; t.C = C1 = c_; t.R = R1 = r_; t.W = W1 = w_; t.side = side_of(C1, R1, W1); } }
+            float C0 = C, R0 = R, W0 = W;
+            for (const show_point_t *u = v; u < end; u++) {
+                AT(u) if ((W < NEAR) != (W0 < NEAR)) { const float k = (NEAR - W0) / (W - W0), x = C0 + (C - C0) * k, y = R0 + (R - R0) * k; NEXT(x, y, NEAR) }
+                if (W >= NEAR) NEXT(C, R, W)
                 C0 = C; R0 = R; W0 = W;
             }
+            if (any) trace(s, &t, C1, R1, W1, false);
+#undef NEXT
         }
-        close_loop(&pen);
+        trace_end(s, &t);
     }
+#undef AT
 }
+static FASTMEM __attribute__((noinline)) void outline_flat(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h) { outline_of(q, p, s, m, h, true, false); }
+static FASTMEM __attribute__((noinline)) void outline_deep(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h) { outline_of(q, p, s, m, h, false, false); }
+static FASTMEM __attribute__((noinline)) void outline_cut(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h) { outline_of(q, p, s, m, h, false, true); }
 
 typedef struct { float x, y, u, v; } gv_t;
 static int half(const gv_t *in, int n, gv_t *out, bool second) {        // keeps u > 0, or v >= 0
@@ -305,7 +331,7 @@ void raster_geometry(raster_t *q, int part) {
         } else { k->kind = K_FLAT; k->color = rgb565(c); k->alpha = c[3] * 64 + .5f; if (!k->alpha) { k->nothing = true; continue; } }
         p->st.meshes++;
         if (grow && !(d->grow[0] >= 1 && d->grow[1] == 0)) { if (d->grow[0] > 0 && m->triangles) growing(q, p, &s, m, h, d->grow); }
-        else outline(q, p, &s, m, h, flat);
+        else (behind ? outline_cut : flat ? outline_flat : outline_deep)(q, p, &s, m, h);
     }
 }
 
