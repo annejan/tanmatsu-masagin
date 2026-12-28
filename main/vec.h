@@ -66,7 +66,42 @@ static inline void vec_fill_c(uint16_t *p, int n, uint16_t c) { for (n *= 8; n--
 // ---- colours added in part of a row: x pixels after p, n of them; c as p ----
 static inline void vec_add_part_c(uint16_t *p, const uint16_t *c, int x, int n, const vec_add_t *k) { for (int i = x; i < x + n; i++) p[i] = vec_add1(p[i], c[i], k->t[2]); }
 
+// ---- sums of areas to one full channel over black ----
+// c: what each pixel's area differs from the one before it (2048 is a whole pixel); left at zero. sum: the area before the first. Returns the last one.
+typedef struct { uint16_t t[4]; int shift; } vec_cover_t;       // half a level, a whole pixel, the channel's levels, its bits
+static inline vec_cover_t vec_cover_make(int channel) { return channel == 0 ? (vec_cover_t){{33, 2048, 31, 0xf800}, 0} : channel == 1 ? (vec_cover_t){{16, 2048, 63, 0x7e0}, 6} : (vec_cover_t){{33, 2048, 31, 0x1f}, 11}; }
+static inline int vec_cover_c(uint16_t *p, int16_t *c, int n, int sum, const vec_cover_t *k) {
+    for (n *= 8; n--; p++, c++) { sum = (int16_t)(sum + *c); *c = 0; int a = (sum < 0 ? -sum : sum) + k->t[0]; if (a > k->t[1]) a = k->t[1]; *p |= (uint16_t)(a * k->t[2] >> k->shift & k->t[3]); }
+    return sum;
+}
+// ---- the same sums to how far each pixel is turned to its opposite, of 256, on top of what is there ----
+static inline uint16_t vec_turn1(uint32_t o, int sum) { uint32_t a = ((uint32_t)(sum < 0 ? -sum : sum) + 4) >> 3; if (a > 256) a = 256; return (uint16_t)(o + a - (o * a >> 7)); }
+static inline int vec_turn_c(uint16_t *p, int16_t *c, int n, int sum) { for (n *= 8; n--; p++, c++) { sum = (int16_t)(sum + *c); *c = 0; *p = vec_turn1(*p, sum); } return sum; }
+
 #if defined(__riscv) && !defined(VEC_C)
+static inline int vec_turn(uint16_t *p, int16_t *c, int n, int sum) {
+    int16_t t[8] __attribute__((aligned(16))), *at = t, *end = t + 7; static const uint16_t table[3] = {4, 2048, 16}; const uint16_t *v = table; *end = (int16_t)sum;
+    __asm__ volatile("esp.movx.w.sar %0" : : "cr"(7));          // the area * 16 >> 7 is of 256
+    __asm__ volatile("esp.vldbc.16.ip q0, %[end], 0\n esp.vldbc.16.ip q3, %[v], 2\n esp.vldbc.16.ip q4, %[v], 2\n esp.vldbc.16.ip q5, %[v], 0\n esp.zero.q q7\n"
+        "1: esp.vld.128.ip q1, %[c], 0\n esp.movx.w.sar.bytes %[end]\n esp.vst.128.ip q7, %[c], 16\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n"
+        "esp.movx.w.sar.bytes %[s12]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n esp.movx.w.sar.bytes %[s8]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q0\n esp.vadd.s16 q1, q1, q2\n"
+        "esp.vst.128.ip q1, %[at], 0\n esp.vsub.s16 q2, q7, q1\n esp.vmax.s16 q1, q1, q2\n esp.vldbc.16.ip q0, %[end], 0\n esp.vadd.s16 q1, q1, q3\n esp.vld.128.ip q2, %[p], 0\n esp.vmin.s16 q1, q1, q4\n addi %[n], %[n], -1\n"
+        "esp.vmul.u16 q1, q1, q5\n esp.vmul.u16 q6, q1, q2\n esp.vadd.s16 q1, q1, q2\n esp.vsub.s16 q1, q1, q6\n esp.vst.128.ip q1, %[p], 16\n bnez %[n], 1b\n"
+        : [p] "+cr"(p), [c] "+cr"(c), [at] "+cr"(at), [end] "+cr"(end), [v] "+cr"(v), [n] "+r"(n) : [s12] "cr"(12), [s8] "cr"(8) : "memory");
+    return t[7];
+}
+static inline int vec_cover(uint16_t *p, int16_t *c, int n, int sum, const vec_cover_t *k) {
+    int16_t t[8] __attribute__((aligned(16))), *at = t, *end = t + 7; const uint16_t *v = k->t; *end = (int16_t)sum;
+    // Three steps make the running sum of eight: to each number the one before it, then two before, then four. The address of end stands for the first shift: 14 in its last four bits.
+    __asm__ volatile("esp.movx.w.sar %0" : : "cr"(k->shift));
+    __asm__ volatile("esp.vldbc.16.ip q0, %[end], 0\n esp.vldbc.16.ip q3, %[v], 2\n esp.vldbc.16.ip q4, %[v], 2\n esp.vldbc.16.ip q5, %[v], 2\n esp.vldbc.16.ip q6, %[v], 0\n esp.zero.q q7\n"
+        "1: esp.vld.128.ip q1, %[c], 0\n esp.movx.w.sar.bytes %[end]\n esp.vst.128.ip q7, %[c], 16\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n"
+        "esp.movx.w.sar.bytes %[s12]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n esp.movx.w.sar.bytes %[s8]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q0\n esp.vadd.s16 q1, q1, q2\n"
+        "esp.vst.128.ip q1, %[at], 0\n esp.vsub.s16 q2, q7, q1\n esp.vmax.s16 q1, q1, q2\n esp.vldbc.16.ip q0, %[end], 0\n esp.vadd.s16 q1, q1, q3\n esp.vld.128.ip q2, %[p], 0\n esp.vmin.s16 q1, q1, q4\n addi %[n], %[n], -1\n"
+        "esp.vmul.u16 q1, q1, q5\n esp.andq q1, q1, q6\n esp.orq q1, q1, q2\n esp.vst.128.ip q1, %[p], 16\n bnez %[n], 1b\n"
+        : [p] "+cr"(p), [c] "+cr"(c), [at] "+cr"(at), [end] "+cr"(end), [v] "+cr"(v), [n] "+r"(n) : [s12] "cr"(12), [s8] "cr"(8) : "memory");
+    return t[7];
+}
 static inline void vec_fill(uint16_t *p, int n, uint16_t c) {
     const uint16_t v = c, *t = &v; int four = n >> 2, one = n & 3;
     __asm__ volatile("esp.vldbc.16.ip q0, %[t], 0\n beqz %[four], 2f\n"
@@ -150,6 +185,8 @@ static inline void vec_flip(uint16_t *p, uint16_t *c, int n) {
         : [p] "+cr"(p), [o] "+cr"(o), [c] "+cr"(c), [t] "+cr"(t), [n] "+r"(n) : [sar] "cr"(8) : "memory");
 }
 #else
+#define vec_cover vec_cover_c
+#define vec_turn vec_turn_c
 #define vec_fill vec_fill_c
 #define vec_add_part vec_add_part_c
 #define vec_blend vec_blend_c
@@ -179,6 +216,11 @@ static inline int vec_test(uint16_t *a, uint16_t *b) {      // two places for 64
         vec_mul(a, c, n); vec_mul_c(b, c, n); SAME
         for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)(RND % 257);
         vec_flip(a, c, n); vec_flip_c(b, e, n); SAME for (int j = 0; j < 64; j++) bad += c[j] != e[j];
+        for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)((int)(RND % 4097) - 2048);
+        for (int j = 0, z = 0; j < 64; j++) { z = (int16_t)(z + (int16_t)c[j]); if (z > 20000 || z < -20000) { c[j] = e[j] = 0; z = 0; } }      // far from the ends, where a sum may stop on the chip
+        const vec_cover_t q = vec_cover_make(i % 3); bad += vec_cover(a, (int16_t *)c, n, (int16_t)(i * 7 - 3500), &q) != vec_cover_c(b, (int16_t *)e, n, (int16_t)(i * 7 - 3500), &q); SAME for (int j = 0; j < 64; j++) bad += c[j] != e[j];
+        for (int j = 0; j < 64; j++) { a[j] = b[j] = (uint16_t)(RND % 257); c[j] = e[j] = (uint16_t)((j & 1 ? -1 : 1) * (int)(RND % 2100)); }
+        bad += vec_turn(a, (int16_t *)c, n, (int16_t)(i * 7 - 3500)) != vec_turn_c(b, (int16_t *)e, n, (int16_t)(i * 7 - 3500)); SAME for (int j = 0; j < 64; j++) { bad += c[j] != e[j]; a[j] = b[j] = (uint16_t)RND; }
         vec_shade_t h; int16_t d[16] __attribute__((aligned(16))); for (int j = 0; j < 8; j++) { const int o = RND & 15; d[j] = (int16_t)(o * 30); d[j + 8] = (int16_t)(o * 15); }
         const int lead = (int)(RND & 7), all = 1 + (int)(RND % (uint32_t)(64 - lead));
         for (int j = 0; j < 3; j++) { const int top = j == 1 ? 16128 : 15872, z = all < 9 ? 9 : all, u = (int)(RND % (uint32_t)top), w = (int)(RND % (uint32_t)top), f = (w - u) * 8 / z; h.v[j] = (int16_t)(u - f * lead / 8); h.step[j] = (int16_t)f; }
