@@ -49,7 +49,7 @@ static void sound_task(void *arg) {
     task = NULL; vTaskDelete(NULL);
 }
 static int launcher_volume(void) { nvs_handle_t h; uint8_t v = 60; if (nvs_open("system", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, phones ? "hp.volume" : "speaker.volume", &v); nvs_close(h); } return v > 100 ? 100 : v; }
-static void apply(void) { bsp_audio_set_volume(quiet ? 0 : (float)volume); bsp_audio_set_amplifier(!quiet && !phones); }
+static void apply(void) { ESP_LOGI(TAG, "Volume %d, %s", volume, phones ? "headphones" : "loudspeaker"); bsp_audio_set_volume(quiet ? 0 : (float)volume); bsp_audio_set_amplifier(!quiet && !phones); }
 bool sound_start(float from, bool silent) {
     quiet = silent; bsp_audio_set_amplifier(false); if (!song || bsp_audio_get_i2s_handle(&i2s) != ESP_OK) return false;
     first = (int)(from * (float)rate); if (first > 0) { if (!stb_vorbis_seek(song, (unsigned)first)) return false; } else first = 0;

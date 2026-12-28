@@ -9,7 +9,8 @@
 // the console and to /sd/masagin/log.txt. /sd/masagin/run.txt may hold "FROM TO TIME,TIME,...": seconds, and the times to keep the
 // panel's own picture of (/sd/masagin/shot-*.rle, tools/rle2png.py); or "bench TIME TIME ..." or "crash" or "hang".
 // "shots TIME TIME ...": the panel's own picture at each of those times, and no show.
-// "loud" before FROM: the music is heard, at volume 60.
+// "loud" before FROM: the music is heard, at volume 60. "keys" before FROM: keys, headphones and at last Esc come through the
+// BSP's queue (press); "power": the power button.
 #ifndef TEST
 #define TEST 0
 #endif
@@ -40,6 +41,7 @@
 #include "nvs_flash.h"
 #include "glow_when.h"
 #include "panel.h"
+#include "say.h"
 #include "screen.h"
 #include "sound.h"
 #include "tpk_crashlog.h"
@@ -81,7 +83,7 @@ static void raise_keyboard(void) {
 }
 static void fatal(const char *message) {
     ESP_LOGE(TAG, "%s", message); if (TEST) { NOTE("%s", message); leave(); }
-    tpk_crashlog_pause(true); const int i = panel_free(); screen_text(panel_buffer(i), "Masagin", message, "Press any key to go back"); panel_show(i, 0);
+    tpk_crashlog_pause(true); const int i = panel_free(); screen_text(panel_buffer(i), SAY_TITLE, message, SAY_BACK); panel_show(i, 0);
     vTaskDelay(pdMS_TO_TICKS(500)); if (events) xQueueReset(events);
     bsp_input_event_t e; while (events && xQueueReceive(events, &e, portMAX_DELAY) == pdTRUE) if ((e.type == INPUT_EVENT_TYPE_SCANCODE && !(e.args_scancode.scancode & BSP_INPUT_SCANCODE_RELEASE_MODIFIER)) || (e.type == INPUT_EVENT_TYPE_ACTION && e.args_action.type == BSP_INPUT_ACTION_TYPE_POWER_BUTTON && e.args_action.state)) break;
     leave();
@@ -100,7 +102,8 @@ static bool more(file_t *f) {               // the next piece; false on an error
     if (n <= 0) { ESP_LOGE(TAG, "Read %u of %u: %s", (unsigned)f->at, (unsigned)f->size, strerror(errno)); return false; }
     f->at += (uint32_t)n; if (f->at == f->size) { close(f->fd); f->fd = -1; } return true;
 }
-static const char MISSING[] = "The show's files are not there, or not whole.\n\nInstall Masagin again from the app repository on the SD card, or copy loader.dat, masagin.dat and masagin.ogg to the folder masagin on the card.";
+// name: the file that is to blame
+static void not_whole(const char *name, const char *what) { static char m[320]; snprintf(m, sizeof m, SAY_FILE, name, what); fatal(m); }
 
 // ---- how long a picture stays: whole refreshes, as many as drawing needs, and steady ----
 // The second longest of the last four pictures counts, so that a single long one costs one late picture and not seconds of a slow show.
@@ -124,6 +127,14 @@ static void shots(show_t *s, raster_t *r, FILE *f) {
         esp_cache_msync(p, PANEL_W * PANEL_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C); char name[48]; snprintf(name, sizeof name, OWN "/shot-%05d.rle", (int)(t * 100 + .5f)); save(name, p); tpk_crashlog_progress(); NOTE("SHOT %s", name);
     }
 }
+// What a person would press, put in the BSP's own queue: volume, headphones in and out, and at last the way out.
+static void press(int seconds, bool power) {
+    static int done; static const struct { int at; bsp_input_navigation_key_t key; int jack; } script[] = {{2, BSP_INPUT_NAVIGATION_KEY_VOLUME_UP, 0}, {3, BSP_INPUT_NAVIGATION_KEY_VOLUME_UP, 0}, {4, BSP_INPUT_NAVIGATION_KEY_VOLUME_DOWN, 0}, {5, 0, 1}, {6, BSP_INPUT_NAVIGATION_KEY_VOLUME_DOWN, 0}, {7, 0, -1}, {9, BSP_INPUT_NAVIGATION_KEY_ESC, 0}};
+    if (done >= (int)(sizeof script / sizeof *script) || seconds < script[done].at) return;
+    bsp_input_event_t e = {0}; const int k = done++;
+    if (script[k].jack || (power && script[k].key == BSP_INPUT_NAVIGATION_KEY_ESC)) { e.type = INPUT_EVENT_TYPE_ACTION; e.args_action.type = script[k].jack ? BSP_INPUT_ACTION_TYPE_AUDIO_JACK : BSP_INPUT_ACTION_TYPE_POWER_BUTTON; e.args_action.state = script[k].jack >= 0; NOTE("PRESS %s", script[k].jack > 0 ? "headphones in" : script[k].jack ? "headphones out" : "power button"); xQueueSend(events, &e, 0); return; }
+    e.type = INPUT_EVENT_TYPE_NAVIGATION; e.args_navigation.key = script[k].key; NOTE("PRESS navigation key %d", (int)script[k].key); e.args_navigation.state = true; xQueueSend(events, &e, 0); e.args_navigation.state = false; xQueueSend(events, &e, 0);
+}
 static void bench(show_t *s, raster_t *r, FILE *f) {        // each time: ten pictures from there on, copied by the DMA and by the cores
     float t; while (fscanf(f, "%f", &t) == 1) for (int cpu = 0; cpu < 2; cpu++) {
         draw_by_cpu(cpu); show_rewind(s); draw_glow(glow_when(t)); uint32_t v[4] = {0}; draw_us_t u = {0};
@@ -140,31 +151,37 @@ static void film_task(void *arg) {
     if (!panel_init()) { ESP_LOGE(TAG, "No panel"); leave(); }
     for (int i = 0; i < 3; i++) { memset(panel_buffer(i), 0, PANEL_W * PANEL_H * 2); }
     panel_show(panel_free(), 0);
-    if (!card) fatal("There is no SD card, or it cannot be read.\n\nThe show and its music are on it.");
-    if (!draw_init()) fatal("There is not enough memory.");
+    if (!card) fatal(SAY_NO_CARD);
+    if (!draw_init()) fatal(SAY_MEMORY);
 
     // the original's own bar while the show loads
-    file_t bar = find("loader.dat"), dat = find("masagin.dat"), ogg = find("masagin.ogg"); if (bar.fd < 0 || dat.fd < 0 || ogg.fd < 0) fatal(MISSING);
-    while (bar.fd >= 0) if (!more(&bar)) fatal(MISSING);
-    show_t *loader = show_open(bar.data, bar.size, PANEL_H, PANEL_W); raster_t *r = raster_open(loader, POOL); if (!loader || !r) fatal(MISSING);
+    file_t bar = find("loader.dat"), dat = find("masagin.dat"), ogg = find("masagin.ogg"); 
+    if (bar.fd < 0) { if (bar.size) fatal(SAY_MEMORY); not_whole("loader.dat", SAY_GONE); }
+    if (dat.fd < 0) { if (dat.size) fatal(SAY_MEMORY); not_whole("masagin.dat", SAY_GONE); }
+    if (ogg.fd < 0) { if (ogg.size) fatal(SAY_MEMORY); not_whole("masagin.ogg", SAY_GONE); }
+    while (bar.fd >= 0) if (!more(&bar)) not_whole("loader.dat", SAY_READ);
+    show_t *loader = show_open(bar.data, bar.size, PANEL_H, PANEL_W); if (!loader) not_whole("loader.dat", SAY_BROKEN);
+    raster_t *r = raster_open(loader, POOL); if (!r) fatal(SAY_MEMORY);
     const uint32_t all = dat.size + ogg.size;
     while (dat.fd >= 0 || ogg.fd >= 0) {
-        if (!more(dat.fd >= 0 ? &dat : &ogg)) fatal(MISSING);
+        const bool first = dat.fd >= 0; if (!more(first ? &dat : &ogg)) not_whole(first ? "masagin.dat" : "masagin.ogg", SAY_READ);
         keys(); const float t = 100.f * (float)((uint64_t)(dat.at + ogg.at) * 1000 / all) / 1000; const int i = panel_free(); draw_picture(loader, r, t < .1f ? .1f : t, panel_buffer(i), NULL); panel_show(i, 0);
     }
     const int loaded = (int)((esp_timer_get_time() - born) / 1000); raster_close(r); show_close(loader); heap_caps_free(bar.data);
-    show_t *s = show_open(dat.data, dat.size, PANEL_H, PANEL_W); r = s ? raster_open(s, POOL) : NULL; if (!r || !sound_open(ogg.data, ogg.size)) fatal(MISSING);
+    show_t *s = show_open(dat.data, dat.size, PANEL_H, PANEL_W); if (!s) not_whole("masagin.dat", SAY_BROKEN);
+    if (!(r = raster_open(s, POOL))) fatal(SAY_MEMORY);
+    if (!sound_open(ogg.data, ogg.size) || sound_length() < 470) not_whole("masagin.ogg", SAY_BROKEN);
     float from = 0, end = sound_length();
 #if TEST
     { static uint16_t x[64] __attribute__((aligned(16))), y[64] __attribute__((aligned(16))); NOTE("RESULT vector instructions: %d pixels differ from C", vec_test(x, y)); }
-    bool loud = false; static float stop[24]; static uint16_t *kept[24]; int stops = 0, at = 0;
+    bool loud = false, pressing = false, power = false; static float stop[24]; static uint16_t *kept[24]; int stops = 0, at = 0;
     { FILE *f = fopen(OWN "/run.txt", "r"); char word[8] = "", list[200] = "";
       if (f && fscanf(f, "%7s", word) == 1) {
           if (!strcmp(word, "bench")) { bench(s, r, f); fclose(f); leave(); }
           if (!strcmp(word, "shots")) { shots(s, r, f); fclose(f); leave(); }
           if (!strcmp(word, "crash")) abort();
           if (!strcmp(word, "hang")) for (;;) vTaskDelay(1);
-          loud = !strcmp(word, "loud"); if (!loud) rewind(f);
+          loud = !strcmp(word, "loud"); power = !strcmp(word, "power"); pressing = power || !strcmp(word, "keys"); if (!loud && !pressing) rewind(f);
           float to = 0; if (fscanf(f, "%f %f %199s", &from, &to, list) >= 2 && to > from && to < end) end = to;
           for (char *c = list; *c && stops < 24;) { char *e; stop[stops] = strtof(c, &e); if (e == c) break; if ((kept[stops] = heap_caps_malloc(PANEL_W * PANEL_H * 2, MALLOC_CAP_SPIRAM))) stops++; c = *e == ',' ? e + 1 : e; }
       }
@@ -175,7 +192,7 @@ static void film_task(void *arg) {
 #else
     const bool started = sound_start(from, false);
 #endif
-    if (!started) fatal("The sound does not start, and the show follows it.");
+    if (!started) fatal(SAY_SOUND);
     while (!sound_ready()) vTaskDelay(1);
     NOTE("Loaded in %d ms; refresh %u us; internal %u free, largest %u; PSRAM %u free", loaded, (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
@@ -189,6 +206,7 @@ static void film_task(void *arg) {
         const bool behind = got != want && pictures > 3; sum[k].n++; sum[k].us += us; sum[k].play += u.play; sum[k].geometry += u.geometry; sum[k].strips += u.strips; sum[k].late += behind; sum[k].refreshes += got - last; sum[k].dropped += u.work.dropped; if (us > sum[k].worst) sum[k].worst = us;
         late += behind; last = got; pictures++; second++; second_us += us; hold = pace_next(us); tpk_heartbeat_frame();
 #if TEST
+        if (pressing) press((int)((esp_timer_get_time() - began) / 1000000), power);
         if (at < stops && t >= stop[at]) { esp_cache_msync(panel_buffer(i), PANEL_W * PANEL_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C); memcpy(kept[at++], panel_buffer(i), PANEL_W * PANEL_H * 2); }
 #endif
         const int64_t n = esp_timer_get_time(); if (n - beat >= 1000000) {
