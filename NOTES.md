@@ -22,6 +22,7 @@
 - `host/count.cpp`: counts from upstream's draw calls. `host/compare.c`: our player against a trace of upstream's.
 - `host/check.sh`: our pictures against upstream's at four times the size. `host/pair.py`: side by side.
 - `host/rv/run.sh TIME...`, `host/rv/scenes.sh`: milliseconds on the badge by simulation. `host/rv/hot.py`: by source line, after a run.
+- `host/sum.sh TIME...`: the same pictures with the vector instructions as with C, both in the simulator (13 pictures, all the same, 2026-12-28).
 - The number of the first picture of a reference run differs (32 to 34): find it by the smallest difference before judging one.
 
 ## Badge protocol

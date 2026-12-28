@@ -31,7 +31,7 @@ static inline void vec_mix_c(uint16_t *p, const uint16_t *c, int n, const vec_mi
         *p = ((((d & 0xf800) * t[0] >> 6) + ((s & 0xf800) * t[1] >> 6) + t[2]) & 0xf800) | ((((d & 0x7e0) * t[3] >> 6) + ((s & 0x7e0) * t[4] >> 6) + t[5]) >> 4 & 0x7e0) | (((d & 31) * t[7] >> 6) + ((s & 31) * t[8] >> 6) + t[9]) >> 6; }
 }
 
-#ifdef __riscv
+#if defined(__riscv) && !defined(VEC_C)
 static inline void vec_mix(uint16_t *p, const uint16_t *c, int n, const vec_mix_t *k) {      // c on a multiple of 16 bytes too
     const uint16_t *t = k->t; uint16_t *o = p; static const uint16_t masks[3] = {0xf800, 0x7e0, 0x1f}; const uint16_t *m = masks;
     __asm__ volatile("esp.movx.w.sar %[sar]\n"

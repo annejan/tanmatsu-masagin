@@ -53,7 +53,7 @@ struct raster {
 struct raster_work {
     int32_t acc[STRIP_ROWS][VIEW_W + 2]; uint32_t mark[STRIP_ROWS][WORDS]; uint32_t rows;
     uint8_t mask[STRIP_ROWS][VIEW_W]; bool masked, touched; int strip;
-    uint16_t shade[STRIP_ROWS][PANEL_W]; uint8_t veil[STRIP_ROWS][VIEW_W];      // colours of a shaded shape, and its alpha where that changes
+    _Alignas(16) uint16_t shade[STRIP_ROWS][PANEL_W]; uint8_t veil[STRIP_ROWS][VIEW_W];      // colours of a shaded shape, and its alpha where that changes
     uint32_t have[STRIP_ROWS][WORDS];                                        // which of them are there
 };
 

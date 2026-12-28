@@ -29,6 +29,9 @@ void begin(void) {
         raster_begin(r, d, m, bg); for (int k = 0; k < RASTER_PARTS; k++) { raster_geometry(r, k); call(6, (uint32_t)"geo", 0); }
         for (int k = 0; k < STRIPS; k++) raster_strip(r, w, k, out);
         call(6, (uint32_t)"strips", 0); call(4, 0, 0);
+#ifdef CHECK        // for host/sum.sh
+        uint32_t h = 0; for (int k = 0; k < STRIPS; k++) { raster_strip(r, w, k, out); for (int j = 0; j < PANEL_W * STRIP_ROWS; j++) h = h * 31 + out[j]; } call(2, (uint32_t)"pixels", 0); call(1, h & 0x7fffffff, 0);
+#endif
     }
     call(0, 0, 0);
 }
