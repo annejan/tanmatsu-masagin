@@ -45,6 +45,7 @@ static inline uint16_t vec_mul1(uint32_t d, uint32_t s) {
     const uint32_t r = ((d & 0xf800) * ((s & 0xf800) * 66 >> 11) >> 11) + 1024, g = ((d & 0x7e0) * ((s & 0x7e0) * 2080 >> 11) >> 11) + 16, b = ((((d & 31) * 65535 >> 11) * ((s & 31) * 65535 >> 11) >> 11) + 8) * 132 >> 11;
     return (uint16_t)((r & 0xf800) | (g & 0x7e0) | b);
 }
+static inline void vec_mul_part_c(uint16_t *p, const uint16_t *c, int x, int n) { for (int i = x; i < x + n; i++) p[i] = vec_mul1(p[i], c[i]); }     // x pixels after p, n of them; c as p
 static inline void vec_mul_c(uint16_t *p, const uint16_t *c, int n) { for (n *= 8; n--; p++, c++) *p = vec_mul1(*p, *c); }
 // ---- each pixel towards its opposite: c of 256 ----
 static inline uint16_t vec_flip1(uint32_t d, uint32_t c) {
@@ -173,6 +174,16 @@ static inline void vec_mul(uint16_t *p, const uint16_t *c, int n) {
         "esp.orq q3, q3, q5\n esp.vst.128.ip q3, %[o], 16\n bnez %[n], 1b\n"
         : [p] "+cr"(p), [o] "+cr"(o), [c] "+cr"(c), [t] "+cr"(t), [n] "+r"(n) : [sar] "cr"(11) : "memory");
 }
+static inline void vec_mul_part(uint16_t *p, const uint16_t *c, int x, int n) {      // the blocks at both ends come back as they were outside the part
+    p += x & ~7; c += x & ~7; x &= 7; int blocks = (x + n + 7) >> 3; const uint16_t *from = vec_from[x], *until = vec_until[(x + n) & 7]; uint16_t t[8] __attribute__((aligned(16)));
+#define ENDS(M1, M2) { __asm__ volatile("esp.vld.128.ip q0, %[p], 0\n esp.vst.128.ip q0, %[t], 0\n" : : [p] "cr"(p), [t] "cr"(t) : "memory"); vec_mul(t, c, 1); \
+        __asm__ volatile("esp.vld.128.ip q0, %[p], 0\n esp.vld.128.ip q1, %[t], 0\n esp.vld.128.ip q2, %[m], 0\n esp.vld.128.ip q3, %[l], 0\n esp.xorq q1, q1, q0\n esp.andq q1, q1, q2\n esp.andq q1, q1, q3\n esp.xorq q1, q1, q0\n esp.vst.128.ip q1, %[p], 0\n" : : [p] "cr"(p), [t] "cr"(t), [m] "cr"(M1), [l] "cr"(M2) : "memory"); }
+    if (blocks == 1) { ENDS(from, until) return; }
+    if (x) { ENDS(from, from) p += 8; c += 8; blocks--; }
+    const bool tail = (x + n) & 7; blocks -= tail; if (blocks) { vec_mul(p, c, blocks); p += blocks * 8; c += blocks * 8; }
+    if (tail) ENDS(until, until)
+#undef ENDS
+}
 static inline void vec_flip(uint16_t *p, uint16_t *c, int n) {
     static const uint16_t table[10] = {256, 0xffff, 0xf800, 1024, 0x7e0, 16, 0x1f, 8192, 16, 8}; const uint16_t *t = table; uint16_t *o = p;
     __asm__ volatile("esp.movx.w.sar %[sar]\n"
@@ -194,6 +205,7 @@ static inline void vec_flip(uint16_t *p, uint16_t *c, int n) {
 #define vec_mix vec_mix_c
 #define vec_add vec_add_c
 #define vec_mul vec_mul_c
+#define vec_mul_part vec_mul_part_c
 #define vec_flip vec_flip_c
 #endif
 
@@ -214,6 +226,8 @@ static inline int vec_test(uint16_t *a, uint16_t *b) {      // two places for 64
         vec_fill(a, n, (uint16_t)i); vec_fill_c(b, n, (uint16_t)i); SAME
         for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
         vec_mul(a, c, n); vec_mul_c(b, c, n); SAME
+        for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
+        { const int x0 = (int)(RND % 63), n0 = 1 + (int)(RND % (uint32_t)(64 - x0)); vec_mul_part(a, c, x0, n0); vec_mul_part_c(b, c, x0, n0); SAME }
         for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)(RND % 257);
         vec_flip(a, c, n); vec_flip_c(b, e, n); SAME for (int j = 0; j < 64; j++) bad += c[j] != e[j];
         for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)((int)(RND % 4097) - 2048);

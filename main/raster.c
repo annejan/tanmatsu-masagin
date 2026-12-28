@@ -504,7 +504,7 @@ static FASTMEM void bare(raster_work_t *w, const cmd_t *k, uint16_t *p, int row,
         if (!veil && k->mode == 1 && e - x >= 3) { const vec_add_t v = vec_add_make(all); vec_add_part(p - BORDER, c - BORDER, x + BORDER, e - x, &v); return; }
         if (!veil && e - x >= 8 && (!k->mode || (k->mode == 4 && all == 64))) {
 #define EACH(ONE, MANY) for (; x < e && (x + BORDER) & 7; x++) ONE; const int n = (e - x) >> 3; if (n > 0) { MANY; x += n * 8; } for (; x < e; x++) ONE; return;
-            if (k->mode == 4) { EACH(p[x] = vec_mul1(p[x], c[x]), vec_mul(p + x, c + x, n)) }
+            if (k->mode == 4) { vec_mul_part(p - BORDER, c - BORDER, x + BORDER, e - x); return; }
             EACH(p[x] = mix(p[x], c[x], all), const vec_mix_t v = vec_mix_make(all); vec_mix(p + x, c + x, n, &v))
         }
         for (; x < e; x++) {
@@ -529,7 +529,7 @@ static FASTMEM void span(raster_work_t *w, const cmd_t *k, uint16_t *p, int row,
 }
 
 #define RUN(row, x, e, cov) ((uint32_t)(row) << 25 | (uint32_t)(cov) << 18 | (uint32_t)(e) << 9 | (uint32_t)(x))
-enum { FLAT, LOGIC, SHADED, OTHER, CLEAN, FLIP, LIST_IT };          // with alpha 64 known when it is compiled, FLAT is the way of a plain opaque colour
+enum { FLAT, LOGIC, SHADED, ADDED, OTHER, CLEAN, FLIP, LIST_IT };          // with alpha 64 known when it is compiled, FLAT is the way of a plain opaque colour
 static inline __attribute__((always_inline)) void paint(raster_work_t *w, const cmd_t *k, uint16_t *p, int r, int x, int e, uint32_t cov, int how, uint32_t color, uint32_t alpha) {
     if (how == OTHER) { span(w, k, p, r, x, e, cov); return; }
     if (how == SHADED) {
@@ -538,6 +538,13 @@ static inline __attribute__((always_inline)) void paint(raster_work_t *w, const 
         gaps(w, k, p, r, x, e); if (a == 64) { copy(p + x, c + x, e - x); return; }
         if (e - x >= 16) { const vec_mix_t v = vec_mix_make(a); for (; (x + BORDER) & 7; x++) p[x] = mix(p[x], c[x], a); const int m = (e - x) >> 3; vec_mix(p + x, c + x, m, &v); x += m * 8; }
         for (; x < e; x++) p[x] = mix(p[x], c[x], a);
+        return;
+    }
+    if (how == ADDED) {
+        const uint16_t *c = w->shade[r] + BORDER; const uint32_t a = alpha == 64 ? cov : (cov * alpha + 32) >> 6;
+        if (e - x == 1) { if (!HAS(r, x)) gaps(w, k, p, r, x, e); p[x] = vec_add1(p[x], c[x], a); return; }
+        gaps(w, k, p, r, x, e); if (e - x >= 3) { const vec_add_t v = vec_add_make(a); vec_add_part(p - BORDER, c - BORDER, x + BORDER, e - x, &v); return; }
+        for (; x < e; x++) p[x] = vec_add1(p[x], c[x], a);
         return;
     }
     if (how == FLIP) {
@@ -632,6 +639,7 @@ static FASTMEM void rows_clean(raster_work_t *w, const cmd_t *k, uint32_t rows, 
 }
 static FASTMEM void rows_logic(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, LOGIC, false); }
 static FASTMEM void rows_shaded(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, SHADED, false); }
+static FASTMEM __attribute__((noinline)) void rows_added(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, ADDED, false); }
 static FASTMEM void rows_other(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, OTHER, false); }
 
 // White shapes that turn each pixel into its opposite: any number of them after each other, in any order, make one.
@@ -659,7 +667,7 @@ static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int st
     if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = 0; w->strip = strip; shade(w, k, strip, rows); }
     const bool masks = k->mask_write || (k->mask_read && w->masked), pure_add = clean(w, k);
     if (!k->mask_write) w->filled |= k->kind == K_TABLE && k->mode == 1 ? k->color : 0xffff;
-    if (pure_add) rows_clean(w, k, rows, out); else if (k->kind == K_FLAT && !masks) { if (k->alpha == 64) rows_solid(w, k, rows, out); else rows_flat(w, k, rows, out); } else if (k->kind == K_TABLE && k->logic && !masks) rows_logic(w, k, rows, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) rows_shaded(w, k, rows, out); else rows_other(w, k, rows, out);
+    if (pure_add) rows_clean(w, k, rows, out); else if (k->kind == K_FLAT && !masks) { if (k->alpha == 64) rows_solid(w, k, rows, out); else rows_flat(w, k, rows, out); } else if (k->kind == K_TABLE && k->logic && !masks) rows_logic(w, k, rows, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) rows_shaded(w, k, rows, out); else if (k->kind == K_SHADED && k->mode == 1 && !k->veiled && !masks) rows_added(w, k, rows, out); else rows_other(w, k, rows, out);
 }
 
 // ---- the way by a list ----
