@@ -95,7 +95,8 @@ launcher by itself at the end. No fault was noticed. The normal build of 477b24f
 and compares its three files with the ones that ran on the badge. In the container, with only the README's packages: 216 s on one core that it shared, and the same three files.
 
 **2026-12-28, for 0.1.1**: the show's three files are in the release and in the app repository, with credit and links (LICENSE, part 1). They are added by hand from
-`work/`, after a check against the sums in `tools/fetch.sh`. In the app only the message about a missing file changed. Built, and the message drawn on the PC; not run on a badge.
+`work/`, after a check against the sums in `tools/fetch.sh`. In the app only the message about a missing file changed. The message was drawn on the PC.
+The release build was installed from the app repository, with `/sd/masagin` removed first, and played the whole show on the badge the same day, watched by a person. No fault was noticed.
 
 ## Lessons for the skill
 
