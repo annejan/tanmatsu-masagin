@@ -82,8 +82,8 @@ Leonard Ritter is paniq.
 
 ## Whose work this is
 
-The show is by its authors, and so are the shapes, the script and the music. paniq and faith, who made
-music, code and graphics of it, told Anne Jan Brouwer in 2026 that it is public domain and may be released with this port, with credit and links.
+The show is by its authors, and so are the shapes, the script and the music. It is released here as
+public domain with the okay of creators of the show, with credit and links.
 If you pass it on, keep those with it: the names above, [Masagin on Pouët](https://www.pouet.net/prod.php?which=50131) and [Leonard Ritter's repository](https://github.com/paniq/masagin).
 The player and the renderer here are new and under the MIT licence; no source file of the original is in them. They do follow what the original does, step
 by step, and that was learned by reading it. The icons are cut out of a picture of the show.

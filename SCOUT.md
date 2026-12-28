@@ -183,5 +183,5 @@ farbrausch/fr_public has altona_wz4 under a BSD licence. That is a later Altona,
 The player was not written blind: msglib and Leonard Ritter's tools were read to learn what each operation does, and the format
 of the files. No code was copied. The packer runs upstream's own tools on the PC; they are fetched, not included.
 
-For 0.1.0 no licence was given for the show, and the release held the player only. Then paniq and faith, who made
-music, code and graphics of it, told Anne Jan Brouwer that it is public domain and may be released with the port, with credit and links. From 0.1.1 on its three files are in the releases and in the app repository.
+For 0.1.0 no licence was given for the show, and the release held the player only. Creators of the show
+are fine with its release, with credit and links. From 0.1.1 on its three files are in the releases and in the app repository.
