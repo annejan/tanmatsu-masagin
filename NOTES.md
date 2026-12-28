@@ -135,6 +135,18 @@ The release build was installed from the app repository, with `/sd/masagin` remo
 29 seconds under 20 pictures a second. The panel's own pictures at 62.9, 283, 297.4, 298.1, 299.6 and 352.8 s are clean. Volume keys pressed by a person during the run came through (67 to 100).
 The release build of the same commit is on the badge, in AppFS and on the card, read back and compared; it was not started there yet.
 
+**2026-12-29, after 0.1.2** (branch scenes-13-3), PC and simulator only, not on a badge yet:
+- Why scene 13 is slow: its shaded shapes leave 27,000 single edge pixels in a picture at 366 s, 20 in a row, each drawn by itself. Now a row gets the covered part of all its pixels first
+  (`part_of`), then all pixels by eight (`vec_mix_by`, `vec_add_by`). Shapes with long runs keep the old way (`narrow`), because a run is a plain copy.
+- Outlines (`trace`): corners beside the picture, and corners less than a fifth of a pixel from the last one, are found before the division by depth. Against pictures with every corner kept,
+  the sum of the errors is 7 % smaller than before (291 pictures).
+- Shapes drawn by a list (scene 15): the single pixels of a row together, by eight.
+- Milliseconds a picture in the simulator, before and after: 357 s 29.3, 27.5; 361.5 s 28.0, 25.2; 366.1 s 37.3, 32.2; 371 s 25.1, 22.0; 376 s 35.7, 31.3; 381 s 28.4, 25.7;
+  62 s 26.9, 25.5; 77.5 s 28.9, 27.4; 418 s 44.1, 43.2; 425.9 s 72.6, 71.0. 60.4 and 64.5 s stay at 62 and 39. Nothing else is slower by more than 0.3.
+- Tried without a gain, and not kept: shaded rows in whole numbers from row to row; leaving out triangles hidden under later shapes (2 % at 425.9 s, others slower by as much as 3 %);
+  multiplied single pixels by eight (60.4 s slower).
+- Checks: 291 pictures compared after each step; vectors as C at 12 places; address and undefined-behaviour sanitizers clean; both builds; REUSE.
+
 ## Lessons for the skill
 
 - A cost model that was fitted to another port gave each scene's mean to 0.8 to 1.3 times. Divide measured by simulated once for each scene after the first badge run, and use that factor for what comes later. Source: SCOUT.md, table. Badge: the first run yes, the use of the factor not yet. Belongs: diagnostics.md.
@@ -162,3 +174,4 @@ The release build of the same commit is on the badge, in AppFS and on the card, 
 - Test vector code on the badge under load: both cores, and the DMA beside them as in a picture. A start-up test of a millisecond on one core said "0 differ" while a person saw lines. Source: main/draw.c, draw_test. Badge: yes. Belongs: diagnostics.md.
 - A picture that only the badge draws wrong: keep the panel's own buffer at that second (`run.txt`, second list) before you guess. It told row from column, that the error ran to the end of the row, and so that it was the running sum. Source: main/main.c, kept; tools/rle2png.py. Badge: yes. Belongs: diagnostics.md.
 - When more buffers fit, look at everything that counted on the old number: the DMA queue was two long, and a third strip fell back to a copy by the core. Source: main/draw.c, backlog. Badge: yes. Belongs: display.md.
+- Many single edge pixels in a row: write how much of each pixel is covered to a row of amounts, then mix the whole row by eight with an own amount for each pixel. That beats drawing them one by one from about one edge in two blocks of eight on, and loses for long full runs. Count the edges by their height and not by their number: round shapes have many tiny edges in one row. Source: main/raster.c, rows_by_part and narrow. Badge: no. Belongs: display.md.
