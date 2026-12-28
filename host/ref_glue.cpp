@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // Test tool for the PC only: links with the unchanged upstream player and gives it a clock that
 // steps a fixed time for each picture. It writes what the player draws into a trace, and it can let
 // upstream's own Vulkan code draw the picture as well (reference pictures).

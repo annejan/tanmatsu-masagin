@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // Draws the shapes of a picture without a GPU, straight in the panel's turned orientation, in strips of a few panel rows.
 // Every edge is smoothed by the area that it covers. Work is split in two steps, and each step over any number of cores:
 //   raster_geometry(r, part)            one call for each part, on any core: corners to the picture, edges sorted into strips

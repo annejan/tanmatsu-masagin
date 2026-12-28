@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+# SPDX-License-Identifier: MIT
 """diff.py OURS REFERENCE [SCALE]: compares pictures of the same number; SCALE > 1: the reference is that much larger and is averaged down."""
 import glob, os, sys
 import numpy as np

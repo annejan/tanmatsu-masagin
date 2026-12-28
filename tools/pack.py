@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+# SPDX-License-Identifier: MIT
 """Packs the show that upstream's own tools have built into the one file that the badge's player reads.
 
     pack.py BUILD_DIR OUT.dat [SCRIPT]        BUILD_DIR holds masagin/SCRIPT.msg.o (demo, or loader for the bar while it loads) and the .bsm models

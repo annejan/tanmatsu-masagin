@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+# SPDX-License-Identifier: MIT
 # fetch.sh: gets the show at the commit that this port was written against, builds its content with its own tools, and
 # packs it for the badge into work/. Neither the show nor its source is part of this repository. Needs git, make, g++,
 # python3 with numpy.

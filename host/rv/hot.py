@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+# SPDX-License-Identifier: MIT
 """hot.py [lines]: source lines of main/ with the instructions of the last host/rv/run.sh"""
 import collections, glob, os, subprocess, sys
 d = os.path.dirname(os.path.abspath(__file__)) + '/../../work/rv/'; bin_ = sorted(glob.glob(os.path.expanduser('~/.espressif/tools/riscv32-esp-elf/esp-15*/riscv32-esp-elf/bin/riscv32-esp-elf-')+'objdump'))[-1]

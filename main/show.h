@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // The show's clock work: which shapes are on the screen at a time, where, and in which colour.
 // Our own code. What it computes follows msglib (Neuro and Farbrausch, 2005-2008) as its Linux port of 2026 has it,
 // so that the pictures are the same; the data file is made by tools/pack.py from the show's own files.

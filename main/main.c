@@ -42,6 +42,7 @@
 #include "tpk_crashlog.h"
 #include "tpk_heartbeat.h"
 #include "tpk_sdlog.h"
+#include "vec.h"
 
 #define SD "/sd"
 #define OWN SD "/masagin"
@@ -144,6 +145,7 @@ static void film_task(void *arg) {
     show_t *s = show_open(dat.data, dat.size, PANEL_H, PANEL_W); r = s ? raster_open(s, POOL) : NULL; if (!r || !sound_open(ogg.data, ogg.size)) fatal(MISSING);
     float from = 0, end = sound_length();
 #if TEST
+    { static uint16_t x[64] __attribute__((aligned(16))), y[64] __attribute__((aligned(16))); NOTE("RESULT vector instructions: %d pixels differ from C", vec_test(x, y)); }
     static float stop[24]; static uint16_t *kept[24]; int stops = 0, at = 0;
     { FILE *f = fopen(OWN "/run.txt", "r"); char word[8] = "", list[200] = "";
       if (f && fscanf(f, "%7s", word) == 1) {

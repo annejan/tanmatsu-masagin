@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // Counts what a picture of the show costs, from the trace of ref_glue.cpp. PC only.
 //   count TRACE        a table for each scene (64 beats at 130 a minute) and one for the show
 #include <algorithm>

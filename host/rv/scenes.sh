@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+# SPDX-License-Identifier: MIT
 # scenes.sh [STEP]: a picture every STEP seconds of the whole show (2.03), and what each scene costs on the badge by the simulator
 cd "$(dirname "$0")/../.." || exit 1
 host/rv/run.sh $(python3 -c "

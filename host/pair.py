@@ -1,4 +1,6 @@
 """pair.py OUT REFDIR OURDIR NUMBER...: reference left, ours right, half size"""
+# SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+# SPDX-License-Identifier: MIT
 from PIL import Image
 import sys
 o, r, u, *n = sys.argv[1:]; w = Image.new('RGB', (1610, 485 * len(n)), (90, 90, 90))

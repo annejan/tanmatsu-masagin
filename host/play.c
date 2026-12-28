@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // play DATA OUTDIR EVERY [FIRST [EVENTS]]: our player and renderer over the whole show at 30 pictures a second on the PC.
 // Picture i is written as OUTDIR/<i + FIRST>.ppm when i + FIRST is a multiple of EVERY; prints the work and the time for each scene.
 #include "../main/raster.h"

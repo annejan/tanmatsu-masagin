@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // See show.h. Matrices are rows times matrix, as in the original: a point is a row vector.
 #include "show.h"
 #include <math.h>

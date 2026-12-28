@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // compare TRACE DATA: runs our player over the times of an upstream trace and compares every draw: which mesh, where its corners land, its colour.
 #include "../main/show.h"
 #include <math.h>

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // Our player and renderer as the badge's compiler makes them, in the RISC-V simulator of tanmatsu-descent3 (host/rv/run.sh).
 // The input file is masagin.dat followed by a count and the times to draw. One line of counts for each step of each picture.
 #include "../../main/raster.h"

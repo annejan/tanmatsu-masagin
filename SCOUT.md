@@ -9,8 +9,8 @@ code run in a simulator, **[est]** estimated.
 
 The whole show, at the full 800x480, with smooth edges and its own colours, from our own player and our own software renderer.
 
-- **Speed [sim, not yet on a badge]**: mean 27 ms for a picture on two cores, half of the show under 17 ms (60 pictures a second),
-  nine of ten under 59 ms, worst 142 ms. Scenes 1 to 8, 11, 12, 14 and 16 run at 31 to 60 pictures a second, 9 at 22; scenes 10 and 15 are the problem (12 to 13), then 13 (18).
+- **Speed [sim, not yet on a badge]**: mean 26 ms for a picture on two cores, half of the show under 17 ms (60 pictures a second),
+  nine of ten under 59 ms, worst 119 ms. Scenes 1 to 8, 11, 12, 14 and 16 run at 31 to 60 pictures a second, 9 at 22; scenes 10 and 15 are the problem (13 and 14), then 13 (18).
 - **Memory**: 7.0 MB for the packed show, 6.1 MB for the music, 6 MB for the edges of a picture, 2.3 MB for three pictures of the
   panel: 22 of 32 MB. Internal memory: 74 KB of work space for each core [PC, sizes of the structures].
 - **Largest risk**: permission, not technique. The shapes, the script and the music are the authors' work and carry no
@@ -86,29 +86,29 @@ ms for a picture; "a second" is what the mean gives, with a tenth off for sound 
 
 | scene | mean | 9 of 10 | worst | a second |
 |---|---|---|---|---|
-| 1 flute part | 20 | 44 | 46 | 44 |
-| 2 belly dub | 18 | 31 | 35 | 50 |
-| 3 mystic dub | 29 | 46 | 56 | 31 |
+| 1 flute part | 21 | 44 | 46 | 44 |
+| 2 belly dub | 18 | 32 | 36 | 49 |
+| 3 mystic dub | 28 | 45 | 55 | 32 |
 | 4 stalling angle | 16 | 20 | 44 | 57 |
-| 5 SID revival | 26 | 40 | 42 | 35 |
+| 5 SID revival | 25 | 39 | 41 | 36 |
 | 6 better land | 9 | 15 | 16 | 60 |
-| 7 sugar fairy | 21 | 43 | 45 | 44 |
-| 8 it's all right | 4 | 4 | 14 | 60 |
-| 9 eternal happiness | 41 | 67 | 67 | 22 |
+| 7 sugar fairy | 20 | 42 | 44 | 45 |
+| 8 it's all right | 4 | 4 | 15 | 60 |
+| 9 eternal happiness | 42 | 68 | 69 | 21 |
 | 10 turbulences | 68 | 84 | 84 | 13 |
-| 11 au revoir | 13 | 17 | 17 | 60 |
-| 12 ready steady go | 24 | 52 | 60 | 37 |
-| 13 evolution | 51 | 64 | 71 | 18 |
-| 14 alien visit | 11 | 18 | 20 | 60 |
-| 15 showdown | 76 | 137 | 142 | 12 |
-| 16 credits | 8 | 5 | 61 | 60 |
+| 11 au revoir | 14 | 18 | 18 | 60 |
+| 12 ready steady go | 25 | 55 | 64 | 36 |
+| 13 evolution | 51 | 64 | 72 | 18 |
+| 14 alien visit | 12 | 19 | 21 | 60 |
+| 15 showdown | 63 | 115 | 119 | 14 |
+| 16 credits | 7 | 5 | 42 | 60 |
 
 The panel shows 60 pictures a second at the most [port: supertux]; pictures are dropped, never time.
 
 **Problems.** Scene 10 (thin rays, 290,000 rows crossed by edges, all blended by inversion), scene 15 (texts with 3,200 colour triangles over
 colour gradients that fill the picture), scene 13 (270 blended shapes with gradients through a mask). All three are bound by
-instructions, not memory, so the vector unit can help: Descent 3 and PonyCamp use it for the same kind of loop (8.2 cycles a pixel
-where C takes 49 [port: ponycamp-demo-2027]).
+instructions, not memory. Gradients and blends of 16 pixels and more already use the vector unit (`main/vec.h`), which took scene 15 from 76 to 63 ms and the
+worst picture from 142 to 119. What is left there is the many short pieces: starting a row of a triangle, single pixels at edges, and in scene 10 the edges themselves.
 
 **Glow.** The original is 3/4 of the picture plus 1/4 of a blurred copy at half size.
 - By the PPA: shrink, blur, enlarge, blend. A full-size blend alone takes 7.2 ms [port: third-core], an enlargement to the whole panel over 20 ms
@@ -138,7 +138,9 @@ farbrausch/fr_public has altona_wz4 under a BSD licence. That is a later Altona,
 **What the badge app still contains of theirs:**
 - none of the files above that say "all rights reserved": no Altona, no msglib, no line of Dierk Ohlerich's or .th's code;
 - the show itself: all shapes, the script and the music, in packed form. They belong to the authors of Neuro and Farbrausch, and the app needs their yes;
-- `stb_vorbis` (public domain), our copy from its own source.
+- `stb_vorbis` v1.25 (MIT or public domain), from its own source, not upstream's `stb_vorbis.inl`;
+- three icons, cut out of a picture of the show;
+- `loader.dat`, the show's own loading bar, packed like the rest.
 
 The player was not written blind: msglib and Leonard Ritter's tools were read to learn what each operation does, and the format
 of the files. No code was copied. The packer runs upstream's own tools on a PC; they are fetched, not included.

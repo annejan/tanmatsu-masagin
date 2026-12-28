@@ -1,0 +1,30 @@
+version = 1
+
+# The source files carry their own SPDX headers; this file covers the rest.
+# When more than one entry matches a file, the last one counts.
+
+[[annotations]]
+path = ["README.md", "NOTES.md", "SCOUT.md", "LICENSE", "REUSE.toml", "metadata/metadata.json", "metadata/LICENSE", "host/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Anne Jan Brouwer"
+SPDX-License-Identifier = "MIT"
+
+# Cut out of a picture of the show, which has no licence.
+[[annotations]]
+path = "metadata/icon*.png"
+precedence = "override"
+SPDX-FileCopyrightText = "2008 Neuro and Farbrausch"
+SPDX-License-Identifier = "LicenseRef-Masagin"
+
+# The build's configuration, from the Tanmatsu template.
+[[annotations]]
+path = [".gitignore", ".gitmodules", "sdkconfigs/**", "partition_tables/**", "dependencies.lock"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2024 Nicolai Electronics", "2026 Anne Jan Brouwer"]
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = "main/stb_vorbis.c"
+precedence = "override"
+SPDX-FileCopyrightText = "2017 Sean Barrett"
+SPDX-License-Identifier = "MIT"

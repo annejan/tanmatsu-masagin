@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+# SPDX-License-Identifier: MIT
 # run.sh TIME...: what those pictures cost on the badge, by the counts of the simulator in ~/Projects/tanmatsu-descent3/tools/rv
 # (its costs are fitted to that port's badge runs: 1.3 cycles for an instruction, 10 for a miss of the first cache, 187 for a line from PSRAM).
 # FN=1: also instructions by function, for all pictures together.

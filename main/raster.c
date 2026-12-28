@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
 // See raster.h.
 //
 // A panel row is a column of the picture: row r = x, and along the row c = VIEW_W + BORDER - y, both counted in the
