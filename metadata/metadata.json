@@ -1,6 +1,6 @@
 {
   "name": "Masagin",
-  "description": "The demo by Neuro and Farbrausch from 2008. An invitation to NVScene in sixteen short scenes. The whole show plays from the SD card with its own music. Install to the SD card. Esc leaves and the volume keys work.",
+  "description": "The demo by Neuro and Farbrausch from 2008. An invitation to NVScene in sixteen short scenes with its own music. This is the player only. You make the files of the show on a PC and copy them to the SD card. The repository has the steps.",
   "repository_url": "https://github.com/annejan/tanmatsu-masagin",
   "categories": [
     "demo"
@@ -23,21 +23,7 @@
       "bsp_version": 2,
       "type": "appfs",
       "executable": "masagin.bin",
-      "external_only": true,
-      "assets": [
-        {
-          "source_file": "loader.dat",
-          "target_file": "loader.dat"
-        },
-        {
-          "source_file": "masagin.dat",
-          "target_file": "masagin.dat"
-        },
-        {
-          "source_file": "masagin.ogg",
-          "target_file": "masagin.ogg"
-        }
-      ]
+      "external_only": true
     }
   ]
 }
