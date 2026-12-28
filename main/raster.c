@@ -159,9 +159,19 @@ static int half(const gv_t *in, int n, gv_t *out, bool second) {        // keeps
     }
     return k;
 }
+// Two parts of a stroke that lie side by side have an edge in common, once up and once down: both are left out.
+typedef struct { int n; uint32_t gone; float c[8], r[8]; } side_t;
+static void sides(sink_t *s, const side_t *a) { for (int j = 0; j < a->n; j++) if (!(a->gone >> j & 1)) { const int l = j + 1 == a->n ? 0 : j + 1; edge(s, a->c[j], a->r[j], a->c[l], a->r[l]); } }
+static void common(side_t *a, side_t *b) {
+    for (int j = 0; j < a->n; j++) for (int i = 0; i < b->n; i++) {
+        const int l = i + 1 == b->n ? 0 : i + 1; if (a->c[j] != b->c[l] || a->r[j] != b->r[l]) continue;
+        const int k = j + 1 == a->n ? 0 : j + 1; if (a->c[k] == b->c[i] && a->r[k] == b->r[i]) { a->gone |= 1u << j; b->gone |= 1u << i; return; }
+    }
+}
 // A stroke that grows: of each triangle only the part that the stroke has reached (the original does this with a texture).
 static void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h, const float *g) {
     const uint16_t *t = q->tri + m->triangle * 3; const show_vertex_t *v = q->vertex + m->vertex; pen_t pen = {.s = s}; p->st.triangles += m->triangles;
+    side_t two[2], *last = &two[0], *now = &two[1]; last->n = 0;
     for (uint32_t i = 0; i < m->triangles; i++, t += 3) {
         gv_t a[8], b[8]; float ar = 0; bool in = true, out1 = true, out2 = true;
         for (int j = 0; j < 3; j++) {
@@ -174,7 +184,10 @@ static void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, con
         if (ar < 0) { gv_t x = a[1]; a[1] = a[2]; a[2] = x; }
         int n = 3; const gv_t *f = a; gv_t c[8]; if (!in) { n = half(a, 3, b, false); n = half(b, n, c, true); f = c; }
         if (n < 3) continue;
-        float C0, R0, W0; project(h, f[n - 1].x, f[n - 1].y, &C0, &R0, &W0);
+        float W0 = 1; now->n = n; now->gone = 0; bool near = false;
+        for (int j = 0; j < n; j++) { float W; project(h, f[j].x, f[j].y, &now->c[j], &now->r[j], &W); if (W < NEAR) { near = true; break; } if (W != 1) { const float w = 1 / W; now->c[j] *= w; now->r[j] *= w; } now->r[j] = snap(now->r[j]); }
+        if (!near) { common(now, last); sides(s, last); side_t *z = last; last = now; now = z; continue; }
+        float C0, R0; project(h, f[n - 1].x, f[n - 1].y, &C0, &R0, &W0);
         for (int j = 0; j < n; j++) {
             float C, R, W; project(h, f[j].x, f[j].y, &C, &R, &W);
             if ((W < NEAR) != (W0 < NEAR)) { float k = (NEAR - W0) / (W - W0), w = 1 / NEAR; corner(&pen, (C0 + (C - C0) * k) * w, snap((R0 + (R - R0) * k) * w), true); }
@@ -183,6 +196,7 @@ static void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, con
         }
         close_loop(&pen);
     }
+    sides(s, last);
 }
 
 static const float START[4] = {128, 4096, 128, 128};         // with the dither (0 to 1800, and 57600) the numbers stay inside 16 and 22 bits
