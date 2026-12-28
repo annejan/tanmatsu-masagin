@@ -232,7 +232,7 @@ static inline void vec_test_each(uint16_t *a, uint16_t *b, uint32_t s, int round
         for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)(RND % 257);
         vec_flip(a, c, n); vec_flip_c(b, e, n); SAME(a, b, VEC_FLIP) SAME(c, e, VEC_FLIP)
         for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)((int)(RND % 4097) - 2048);
-        for (int j = 0, z = 0; j < 64; j++) { z = (int16_t)(z + (int16_t)c[j]); if (z > 14000 || z < -14000) { c[j] = e[j] = 0; z = 0; } }      // the sum of any part stays inside 16 bits: on the chip it would stop at the ends
+        for (int j = 0, z = 0; j < 64; j++) { z = (int16_t)(z + (int16_t)c[j]); if (z > 14000 || z < -14000) { z = (int16_t)(z - (int16_t)c[j]); c[j] = e[j] = 0; } }      // the sum of any part stays inside 16 bits: on the chip it would stop at the ends
         const vec_cover_t q = vec_cover_make(i % 3); by[VEC_COVER] += vec_cover(a, (int16_t *)c, n, (int16_t)(i * 7 - 3500), &q) != vec_cover_c(b, (int16_t *)e, n, (int16_t)(i * 7 - 3500), &q); SAME(a, b, VEC_COVER) SAME(c, e, VEC_COVER)
         for (int j = 0; j < 64; j++) { a[j] = b[j] = (uint16_t)(RND % 257); c[j] = e[j] = (uint16_t)((j & 1 ? -1 : 1) * (int)(RND % 2100)); }
         by[VEC_TURN] += vec_turn(a, (int16_t *)c, n, (int16_t)(i * 7 - 3500)) != vec_turn_c(b, (int16_t *)e, n, (int16_t)(i * 7 - 3500)); SAME(a, b, VEC_TURN) SAME(c, e, VEC_TURN) for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;

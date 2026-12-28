@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 # run.sh TIME...: what those pictures cost on the badge, by the counts of the simulator of tanmatsu-descent3 (tools/rv/rvsim.c, beside this folder or in RVSIM)
 # (its costs are fitted to that port's badge runs: 1.3 cycles for an instruction, 10 for a miss of the first cache, 187 for a line from PSRAM).
-# FN=1: also instructions by function, for all pictures together. O=FOLDER CPU=N: runs side by side need a folder and a core each.
+# FN=1: also instructions by function, for all pictures together. O=FOLDER CORE=N: runs side by side need a folder and a core each.
 cd "$(dirname "$0")/../.." || exit 1; o=${O:-$PWD/work/rv}; mkdir -p "$o"; o=$(cd "$o" && pwd); sim=${RVSIM:-$PWD/../tanmatsu-descent3/tools/rv/rvsim.c}
 bin=$(ls -d ~/.espressif/tools/riscv32-esp-elf/esp-15*/riscv32-esp-elf/bin | tail -1)/riscv32-esp-elf-
 # the instructions fclass.s and esp.movi.32.q and .a are missing there
@@ -15,7 +15,7 @@ python3 -I - "${DATA:-work/masagin.dat}" "$o/in.bin" "$@" <<'P'
 import struct, sys
 d = open(sys.argv[1], 'rb').read(); t = [float(x) for x in sys.argv[3:]]; open(sys.argv[2], 'wb').write(d + b'\0' * (-len(d) & 15) + struct.pack('<I%df' % len(t), len(t), *t))
 P
-cd "$o" && RVSIM_PIE=pie.txt taskset -c ${CPU:-2} nice ./rvsim bench.elf in.bin > out.txt; python3 -I - out.txt <<'P'
+cd "$o" && RVSIM_PIE=pie.txt taskset -c ${CORE:-2} nice ./rvsim bench.elf in.bin > out.txt; python3 -I - out.txt <<'P'
 import sys
 t = None; rows = []; cur = {}
 for l in open(sys.argv[1], errors='replace'):

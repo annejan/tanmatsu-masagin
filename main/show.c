@@ -217,16 +217,50 @@ static void view(const show_t *s, mat_t *v) {        // world to picture; z is t
 
 static show_draw_t *add(show_t *s) { return s->ndraws < MAX_DRAWS ? &s->draw[s->ndraws++] : NULL; }
 
+// Deep in a zoom a shape can be 10^12 pixels wide with the camera in a hole of it. The product with the camera then loses
+// all the digits that say where the hole is, and the shape covers the whole picture now and then: coloured flashes.
+// If none of its edges comes near the view, the shape can as well be a small one round the same place: the picture is the same.
+// Only for shapes of one colour: in a stroke or a colour that runs from corner to corner the size can be seen.
+typedef struct { float x, y, reach; } sight_t;           // the place in the middle of the picture, and how far the corners are from it
+static sight_t sight(const show_t *s, const mat_t *v) {
+    const float a = v->m[0][0], b = v->m[0][1], c = v->m[0][3], d = v->m[1][0], e = v->m[1][1], f = v->m[1][3], g = v->m[3][0], h = v->m[3][1], i = v->m[3][3]; sight_t o = {0};
+    for (int k = 0; k < 5; k++) {
+        const float X = k == 0 ? s->width * .5f : k & 1 ? 0 : s->width, Y = k == 0 ? s->height * .5f : k < 3 ? 0 : s->height;
+        const float p = a - X * c, q = d - X * f, r = X * i - g, t = b - Y * c, u = e - Y * f, w = Y * i - h, n = 1 / (p * u - q * t), x = (r * u - q * w) * n, y = (p * w - r * t) * n;
+        if (k == 0) { o.x = x; o.y = y; } else o.reach = fmaxf(o.reach, hypotf(x - o.x, y - o.y));
+    }
+    return o;
+}
+#define HUGE_SHAPE 1e4f     // in heights of the view
+static void nearer(const show_t *s, const show_mesh_t *mesh, const sight_t *e, mat_t *m) {
+    const float size = fmaxf(fmaxf(fabsf(m->m[0][0]), fabsf(m->m[0][1])), fmaxf(fabsf(m->m[1][0]), fabsf(m->m[1][1]))); if (!(size > HUGE_SHAPE * e->reach) ) return;
+    const float k = 1 / size, a = m->m[0][0] * k, b = m->m[0][1] * k, c = m->m[1][0] * k, d = m->m[1][1] * k, x0 = (m->m[3][0] - e->x) * k, y0 = (m->m[3][1] - e->y) * k; float least = INFINITY;
+    const uint32_t *n = (const uint32_t *)show_section(s, SEC_LOOPS) + mesh->loop; const show_point_t *p = (const show_point_t *)show_section(s, SEC_POINTS) + mesh->point;
+    for (uint32_t l = 0; l < mesh->loops; p += n[l], l++) {
+        float x = p[n[l] - 1].x * a + p[n[l] - 1].y * c + x0, y = p[n[l] - 1].x * b + p[n[l] - 1].y * d + y0;
+        for (uint32_t i = 0; i < n[l]; i++) {            // the distance from the middle of the view to this edge
+            const float u = p[i].x * a + p[i].y * c + x0, w = p[i].x * b + p[i].y * d + y0, dx = u - x, dy = w - y, len = dx * dx + dy * dy; float t = len > 0 ? -(x * dx + y * dy) / len : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+            const float px = x + dx * t, py = y + dy * t, dist = px * px + py * py; if (dist < least) least = dist;
+            x = u; y = w;
+        }
+    }
+    least = sqrtf(least) * size; if (!(least > 8 * e->reach)) return;
+    const float small = 4 * e->reach / least;
+    for (int r = 0; r < 2; r++) for (int j = 0; j < 2; j++) m->m[r][j] *= small;
+    m->m[3][0] = e->x + (m->m[3][0] - e->x) * small; m->m[3][1] = e->y + (m->m[3][1] - e->y) * small;
+}
+
 static void draws(show_t *s) {
-    mat_t v, m; view(s, &v); s->ndraws = 0;
+    mat_t v, m; view(s, &v); s->ndraws = 0; const sight_t eye = sight(s, &v);
     for (int k = 0; k < s->nlive; k++) {
         int i = s->live[k]; const show_entity_t *e = &s->ent[i]; const state_t *q = s->st[i]; if (!q || e->flags < 0) continue;
         bool clear = e->flags & (VERB_ZCLEAR0 | VERB_ZCLEAR1); show_draw_t *d; if (e->group < 0) { if (clear && (d = add(s))) { d->mesh = NULL; d->clear = true; d->flags = e->flags; } continue; }
-        m = q->m[M_MODEL]; for (int r = 0; r < 4; r++) m.m[r][3] = r == 3; mul(&m, &m, &v); const show_group_t *g = &s->group[e->group]; bool any = false;
+        m = q->m[M_MODEL]; for (int r = 0; r < 4; r++) m.m[r][3] = r == 3; const mat_t place = m; const show_group_t *g = &s->group[e->group]; bool any = false;
         for (int n = 0; n < g->meshes; n++) {
             const show_mesh_t *mesh = &s->mesh[s->groupmesh[g->mesh + n]]; float rgba[4] = {1, 1, 1, 1};
             if (e->flags & (VERB_COLOR | VERB_ALPHA)) { shade(mesh->hsla, &q->m[M_COLOR], rgba); if (rgba[3] == 0 && (e->flags & VERB_ALPHA)) continue; }
             if (!(d = add(s))) break;
+            m = place; if (!(e->flags & VERB_TEXTURE) && !(mesh->vertices >> 31)) nearer(s, mesh, &eye, &m); mul(&m, &m, &v);
             d->mesh = mesh; d->flags = e->flags; d->clear = clear && !any; any = true; memcpy(d->color, rgba, sizeof rgba);
             for (int r = 0; r < 3; r++) { const float *w = m.m[r == 2 ? 3 : r]; d->hom[r * 3] = w[0]; d->hom[r * 3 + 1] = w[1]; d->hom[r * 3 + 2] = w[3]; }
             for (int j = 0; j < 4; j++) d->grow[j] = q->m[M_TEXTURE].m[0][j] + q->m[M_TEXTURE].m[1][j] + q->m[M_TEXTURE].m[2][j] + q->m[M_TEXTURE].m[3][j];

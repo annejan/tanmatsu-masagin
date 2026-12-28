@@ -4,7 +4,7 @@
 # scenes.sh [STEP]: a picture every STEP seconds of the whole show (2.03), and what each scene costs on the badge by the simulator
 cd "$(dirname "$0")/../.." || exit 1
 # Eight simulators side by side, each with every eighth picture.
-for i in 0 1 2 3 4 5 6 7; do O=work/rv/part$i CPU=$((i + ${FIRST:-2})) host/rv/run.sh $(python3 -c "
+for i in 0 1 2 3 4 5 6 7; do O=work/rv/part$i CORE=$((i + ${FIRST:-2})) host/rv/run.sh $(python3 -c "
 n=0
 while .7+n*${1:-2.03}<472:
     if n%8==$i: print('%.2f'%(.7+n*${1:-2.03}))
