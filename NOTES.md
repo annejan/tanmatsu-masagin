@@ -53,7 +53,7 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
 
 ## Builds
 
-**2026-12-28, first runs on the badge**, 2d6dde1 plus what became the next commit. Nothing crashed; the vector code gives the pixels of C on the chip.
+**2026-12-28, first runs on the badge**, 75890a3 plus what became the next commit. Nothing crashed; the vector code gives the pixels of C on the chip.
 - Bench, eight places, the mean of ten pictures from each: 34 to 109 ms, 0.64 to 1.24 times the simulator's time for the first of them (the pictures change within those ten);
   mean of the eight 65 ms against 72. The DMA copy is 1.8 to 3.6 ms a picture faster than the cores' copy.
 - Whole show, volume 60: 14,942 pictures in 474.4 s, 31.5 a second, 6 late, 0 shapes dropped, 0 gaps, Vorbis 7.4 % of a core (longest block 3.4 ms of 11.6).
@@ -66,7 +66,7 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
   scene 3 from 24 to 29. Not on a badge yet.
 - The normal build: 15 s heard and logged, then sent to the launcher over JTAG. Esc, the volume keys and headphones were not tried.
 
-**2026-12-28, the build after it** (3bb39ee and the documents after it), PC and simulator only, not on a badge yet:
+**2026-12-28, the build after it** (1afe85c and the documents after it), PC and simulator only, not on a badge yet:
 - Renderer: mean over the show 24 to 19.5 ms, worst of 467 pictures 75 ms (SCOUT.md). The pictures are the same but for one step of colour in a few hundred pixels.
   Whole show with the address and undefined-behaviour checks: clean, no shape dropped.
 - Glow in seven scenes. Its vector code is tested against C at the start (`Glow: 0 values differ from C`); if the chip gives anything else, the glow stays off.
@@ -75,7 +75,7 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
 - Memory in the chip is tight now: 350 KB free at the start, about 60 KB for each core's work, 30 for its lists, 30 or 45 for its strips and 5 for the glow. Look for
   "went to PSRAM", "No memory for the glow" and "Strips for each core" in the log. With two strips in place of three the glow waits for the copy, a little slower.
 
-**2026-12-28, 15:41 to 15:57, second run on the badge**, 7165d71, the TEST build. Nothing crashed. Per scene: SCOUT.md.
+**2026-12-28, 15:41 to 15:57, second run on the badge**, 477b24f, the TEST build. Nothing crashed. Per scene: SCOUT.md.
 - `keys`: volume up, up, down, headphones in, down, headphones out, Esc: each did what it should (67 to 77, 72, headphones 60, 55, loudspeaker 67), and Esc left. `power`: the
   power button left. The events were injected in the BSP's queue; no hand was on a key for those.
 - Whole show, volume 60: 14,349 pictures in 474.3 s, 30.3 a second, 11 late, 0 dropped, slowest second 12.4. Sound: 0 gaps, 0.2 % of a core out of the pictures' time, longest
@@ -83,13 +83,13 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
 - Memory in the chip: 34 KB free, 30.7 at the least, largest piece 21.5 KB. PSRAM 6.4 MB free. No "went to PSRAM", no "No memory for the glow". Two strips for each core, not three.
 - Sound against picture: +2 ms at 2 s of the show, +4 at 112 s, +7 at 292 s, +10 at 442 s: the same slow growth as in the first run.
 - Panel pictures at 45, 150 and 407 s, the glow in them.
-- **The last step went wrong.** 9406824's normal build (no glow, the old renderer) was put on the badge, because the glow scenes show fewer pictures a second. It started and ran for at
+- **The last step went wrong.** 1735764's normal build (no glow, the old renderer) was put on the badge, because the glow scenes show fewer pictures a second. It started and ran for at
   least 10 s of the show. It was not seen leaving: the restart over JTAG was refused, as the ELF was another build's, and the claim ran out while the right one was being built.
   The badge was released with the app still running. Keep the ELF beside every binary that is kept for the badge.
-- 7165d71's normal build (`build/tanmatsu`) has not run on a badge; its TEST build has.
+- 477b24f's normal build (`build/tanmatsu`) has not run on a badge; its TEST build has.
 
-**2026-12-28, watched by a person**: the whole show with glow (the TEST build of 7165d71, with its music) and the whole show of 9406824's normal build, which went back to the
-launcher by itself at the end. No fault was noticed. The normal build of 7165d71 is installed since; the RELEASE build has not run on a badge.
+**2026-12-28, watched by a person**: the whole show with glow (the TEST build of 477b24f, with its music) and the whole show of 1735764's normal build, which went back to the
+launcher by itself at the end. No fault was noticed. The normal build of 477b24f is installed since; the RELEASE build has not run on a badge.
 
 **2026-12-28, for 0.1.0**: `tools/fetch.sh` also needs PyOpenGL and GLU, which the README did not say; it stopped with 97 failures on a clean Ubuntu 24.04. It asks for them first now,
 and compares its three files with the ones that ran on the badge. In the container, with only the README's packages: 216 s on one core that it shared, and the same three files.

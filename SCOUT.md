@@ -10,7 +10,7 @@ code run in a simulator, **[est]** estimated.
 The whole show, at the full 800x480, with smooth edges and its own colours, from our own player and our own software renderer.
 
 - **Speed on the badge** (first run, 2026-12-28, whole show, music heard): 31.5 pictures a second over 474 s, no gap in the sound.
-- **Speed on the badge** (second run, 2026-12-28, 7165d71, whole show with glow, music heard): 30.3 pictures a second, no gap in the sound, 11 late, no second under
+- **Speed on the badge** (second run, 2026-12-28, 477b24f, whole show with glow, music heard): 30.3 pictures a second, no gap in the sound, 11 late, no second under
   12.4 (4.3 before). 15 or fewer a second for 7 s in scene 7, 12 s in scene 9, 14 s in scene 10, 14 s in scene 15 and in moments of 3, 12 and 13. Table below.
 - **Speed since then [sim]**: mean 19.5 ms for a picture on two cores (26 before), half of the show under 14 ms, nine of ten under 44 ms, worst 75 ms.
   20 pictures a second or more is expected everywhere but in the first half of scene 15 (15 a second), the second half of scene 10 (on the edge) and moments of scenes 3 and 13.
@@ -84,7 +84,7 @@ from PSRAM, are that port's, fitted to its badge runs, where the parts of a pict
 have in it: both cores waiting for the same PSRAM, the sound (7.4 % of a core for Vorbis [measured, first run]), and copying
 the strips to the panel's picture (768,000 bytes by DMA: 5.1 ms beside the drawing, 0.2 ms of a core [port: third-core NOTES.md, 2589f35]).
 
-The first run on the badge (2026-12-28, 2d6dde1, whole show) beside the simulator's figures for that build, and the simulator's for the renderer of 3bb39ee,
+The first run on the badge (2026-12-28, 75890a3, whole show) beside the simulator's figures for that build, and the simulator's for the renderer of 1afe85c,
 with a picture each 1.01 s. ms for a picture, without the glow. The pictures a second of the first run are with a fault in the pacing (NOTES.md, Builds):
 
 | scene | first build: simulated mean | mean on the badge | a second on the badge | now: simulated mean | 9 of 10 | worst | glow |
@@ -116,7 +116,7 @@ The panel shows 60 pictures a second at the most [port: supertux]; pictures are 
 - Scene 15: 15 a second from 414 to 428 s (55 to 68 ms), 20 and more in the rest. **20 cannot be reached there without giving something up**: 3,700 triangles with
   a colour for each corner make 100,000 rows of triangles in a picture, of which 36,000 pieces are visible. Colours for every second row only would save about a seventh of the time [est], still not enough for 20.
 
-**What the second run gave** [measured on the badge, 7165d71, 2026-12-28]. "Slowest" is the slowest second of the scene:
+**What the second run gave** [measured on the badge, 477b24f, 2026-12-28]. "Slowest" is the slowest second of the scene:
 
 | scene | first run: ms | a second | slowest | second run: ms | a second | slowest | glow |
 |---|---|---|---|---|---|---|---|
