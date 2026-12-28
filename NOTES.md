@@ -75,6 +75,19 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
 - Memory in the chip is tight now: 350 KB free at the start, about 60 KB for each core's work, 30 for its lists, 30 or 45 for its strips and 5 for the glow. Look for
   "went to PSRAM", "No memory for the glow" and "Strips for each core" in the log. With two strips in place of three the glow waits for the copy, a little slower.
 
+**2026-12-28, 15:41 to 15:57, second run on the badge**, 7165d71, the TEST build. Nothing crashed. Per scene: SCOUT.md.
+- `keys`: volume up, up, down, headphones in, down, headphones out, Esc: each did what it should (67 to 77, 72, headphones 60, 55, loudspeaker 67), and Esc left. `power`: the
+  power button left. The events were injected in the BSP's queue; no hand was on a key for those.
+- Whole show, volume 60: 14,349 pictures in 474.3 s, 30.3 a second, 11 late, 0 dropped, slowest second 12.4. Sound: 0 gaps, 0.2 % of a core out of the pictures' time, longest
+  block 1.4 ms, one block not decoded ahead. Loading 2.3 s. At 106 to 109 s the volume went from 60 to 95 in seven steps that the test did not send: probably somebody at the badge.
+- Memory in the chip: 34 KB free, 30.7 at the least, largest piece 21.5 KB. PSRAM 6.4 MB free. No "went to PSRAM", no "No memory for the glow". Two strips for each core, not three.
+- Sound against picture: +2 ms at 2 s of the show, +4 at 112 s, +7 at 292 s, +10 at 442 s: the same slow growth as in the first run.
+- Panel pictures at 45, 150 and 407 s, the glow in them.
+- **The last step went wrong.** 9406824's normal build (no glow, the old renderer) was put on the badge, because the glow scenes show fewer pictures a second. It started and ran for at
+  least 10 s of the show. It was not seen leaving: the restart over JTAG was refused, as the ELF was another build's, and the claim ran out while the right one was being built.
+  The badge was released with the app still running. Keep the ELF beside every binary that is kept for the badge.
+- 7165d71's normal build (`build/tanmatsu`) has not run on a badge; its TEST build has.
+
 ## Lessons for the skill
 
 - A cost model that was fitted to another port gave each scene's mean to 0.8 to 1.3 times. Divide measured by simulated once for each scene after the first badge run, and use that factor for what comes later. Source: SCOUT.md, table. Badge: the first run yes, the use of the factor not yet. Belongs: diagnostics.md.
@@ -91,3 +104,5 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
 - The simulator of tanmatsu-descent3 (tools/rv) runs any two C files of a port with a bare main of 40 lines, and gives milliseconds, cache misses and instructions by source line before there is an app: 49 ms became 27 in an afternoon without a badge. It lacks `fclass.s` (GCC makes it of isnan); host/rv/run.sh adds it. Source: host/rv. Badge: no. Belongs: diagnostics.md.
 - A reference renderer that is started in the middle of a show can differ in what it accumulates (camera, springs): render from the start, and write only every n-th picture. Source: host/refrun.sh. Badge: no. Belongs: diagnostics.md.
 - 565 blending: add half before the shift (`(d * (64 - k) + s * k + 32) >> 6` on both masks at once). Floor and ceiling apart keep equal colours equal too, but shift every see-through colour by one step. Source: main/raster.c, mix(). Badge: no. Belongs: display.md.
+- Keep the ELF with each fallback binary. `badge_recover` needs the ELF of the build that runs, and a rebuild took three minutes of a 15-minute slot. Source: Builds, second run. Badge: yes. Belongs: unattended.md.
+- An effect of 7 ms can cost half the pictures: with whole refreshes of 16.7 ms a scene went from 52 to 30 a second. Judge it by the slowest second and by eye, and not by the mean only. Source: SCOUT.md, second run. Badge: yes. Belongs: display.md.

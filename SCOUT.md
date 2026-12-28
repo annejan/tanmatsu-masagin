@@ -10,6 +10,8 @@ code run in a simulator, **[est]** estimated.
 The whole show, at the full 800x480, with smooth edges and its own colours, from our own player and our own software renderer.
 
 - **Speed on the badge** (first run, 2026-12-28, whole show, music heard): 31.5 pictures a second over 474 s, no gap in the sound.
+- **Speed on the badge** (second run, 2026-12-28, 7165d71, whole show with glow, music heard): 30.3 pictures a second, no gap in the sound, 11 late, no second under
+  12.4 (4.3 before). 15 or fewer a second for 7 s in scene 7, 12 s in scene 9, 14 s in scene 10, 14 s in scene 15 and in moments of 3, 12 and 13. Table below.
 - **Speed since then [sim]**: mean 19.5 ms for a picture on two cores (26 before), half of the show under 14 ms, nine of ten under 44 ms, worst 75 ms.
   20 pictures a second or more is expected everywhere but in the first half of scene 15 (15 a second), the second half of scene 10 (on the edge) and moments of scenes 3 and 13.
 - **Memory**: 7.0 MB for the packed show, 6.1 MB for the music, 6 MB for the edges of a picture, 2.3 MB for three pictures of the
@@ -114,6 +116,34 @@ The panel shows 60 pictures a second at the most [port: supertux]; pictures are 
 - Scene 13: 20 for most of it. The pictures at 355 and 379 s need 55 ms, and one moment at 354.6 s about 85.
 - Scene 15: 15 a second from 414 to 428 s (55 to 68 ms), 20 and more in the rest. **20 cannot be reached there without giving something up**: 3,700 triangles with
   a colour for each corner make 100,000 rows of triangles in a picture, of which 36,000 pieces are visible. Colours for every second row only would save about a seventh of the time [est], still not enough for 20.
+
+**What the second run gave** [measured on the badge, 7165d71, 2026-12-28]. "Slowest" is the slowest second of the scene:
+
+| scene | first run: ms | a second | slowest | second run: ms | a second | slowest | glow |
+|---|---|---|---|---|---|---|---|
+| 1 | 21 | 30.4 | 15 | 15.6 | 38.3 | 20.0 |  |
+| 2 | 17 | 38.4 | 20 | 24.4 | 27.4 | 20.0 | yes |
+| 3 | 30 | 17.0 | 4.3 | 26.6 | 28.1 | 13.8 |  |
+| 4 | 15 | 33.6 | 15.2 | 21.0 | 29.3 | 20.0 | yes |
+| 5 | 29 | 24.3 | 15 | 21.5 | 30.9 | 20.6 |  |
+| 6 | 12 | 52.4 | 24.6 | 19.9 | 30.0 | 30.0 | yes |
+| 7 | 26 | 26.7 | 12 | 23.8 | 28.5 | 15.0 |  |
+| 8 | 6 | 57.9 | 30 | 13.7 | 51.2 | 30.0 | yes |
+| 9 | 35 | 21.4 | 12 | 28.0 | 26.7 | 15.0 |  |
+| 10 | 62 | 13.9 | 12 | 45.4 | 17.9 | 15.0 |  |
+| 11 | 17 | 31.4 | 16.7 | 23.3 | 29.9 | 23.6 | yes |
+| 12 | 19 | 32.9 | 12 | 16.1 | 40.0 | 15.3 |  |
+| 13 | 59 | 12.7 | 7.5 | 40.3 | 19.4 | 15.0 |  |
+| 14 | 15 | 38.3 | 15 | 22.7 | 29.7 | 20.0 | yes |
+| 15 | 59 | 12.1 | 7.5 | 45.1 | 17.1 | 12.4 |  |
+| 16 | 7 | 58.7 | 21 | 14.5 | 39.1 | 26.0 | yes |
+
+- The nine scenes without glow all show more pictures. The seven with glow show fewer on average (6 went from 52 to 30, 16 from 59 to 39, 2 from 38 to 27), because
+  the glow takes 6 to 8 ms and 17 ms is a step of the panel. Their slowest second is the same or better in all seven.
+- The estimate above was too good for scenes 7 (193 to 200 s) and 9 (252 to 264 s): 50 to 58 ms, so 15 a second and not 20. Scene 10's second half needs 52 ms, not 48 to 49.
+  Scene 15 needs 55 to 66 ms and shows 13, not 15.
+- Each core had two strips, not three: 55,263 bytes were free in the chip and the third pair asks for more than 55,296. Lowering that limit is not the answer:
+  the pair takes 30 KB, and the least that was free during the show was 30,655 bytes. Memory has to be found first.
 
 **What made it faster** [sim, both cores]: hidden parts of gradients are not computed (60.4 s: 251 to 67 ms), an edge that two parts of a growing stroke share is left out
 (scene 9: 62 to 52), single channels added by a table (scene 10: 84 to 56), only the columns that a shape touched are looked through, eight pixels at a time for more blends.
