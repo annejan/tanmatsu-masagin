@@ -62,6 +62,13 @@ static inline void vec_mix_c(uint16_t *p, const uint16_t *c, int n, const vec_mi
         *p = ((((d & 0xf800) * t[0] >> 6) + ((s & 0xf800) * t[1] >> 6) + t[2]) & 0xf800) | ((((d & 0x7e0) * t[3] >> 6) + ((s & 0x7e0) * t[4] >> 6) + t[5]) >> 4 & 0x7e0) | (((d & 31) * t[7] >> 6) + ((s & 31) * t[8] >> 6) + t[9]) >> 6; }
 }
 
+// ---- the same two with a for each pixel, in v (0 to 64); v is left at zero; c as p ----
+static inline void vec_mix_by_c(uint16_t *p, const uint16_t *c, uint16_t *v, int n) {
+    for (; n--; c += 8) for (int i = 0; i < 8; i++, p++, v++) { const uint32_t d = *p, s = c[i], a = *v, m = 64 - a; *v = 0;
+        *p = (uint16_t)((((d & 0xf800) * m >> 6) + ((s & 0xf800) * a >> 6) + 1024) & 0xf800) | ((((d & 0x7e0) * m >> 6) + ((s & 0x7e0) * a >> 6) + 16) & 0x7e0) | ((d & 31) * m + (s & 31) * a + 32) >> 6; }
+}
+static inline void vec_add_by_c(uint16_t *p, const uint16_t *c, uint16_t *v, int n) { for (; n--; c += 8) for (int i = 0; i < 8; i++, p++, v++) { *p = vec_add1(*p, c[i], *v); *v = 0; } }
+
 // ---- one colour ----
 static inline void vec_fill_c(uint16_t *p, int n, uint16_t c) { for (n *= 8; n--;) *p++ = c; }
 // ---- colours added in part of a row: x pixels after p, n of them; c as p ----
@@ -119,6 +126,27 @@ static inline void vec_mix(uint16_t *p, const uint16_t *c, int n, const vec_mix_
         "esp.vldbc.16.ip q7, %[m], 2\n esp.vldbc.16.ip q5, %[t], 2\n esp.andq q3, q0, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q4, q1, q7\n esp.vmul.u16 q3, q3, q5\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q5, %[t], 2\n esp.vadd.u16 q3, q3, q4\n esp.vldbc.16.ip q6, %[t], 2\n esp.vadd.u16 q3, q3, q5\n esp.vmul.u16 q3, q3, q6\n esp.andq q3, q3, q7\n esp.orq q2, q2, q3\n"
         "esp.vldbc.16.ip q7, %[m], -4\n esp.vldbc.16.ip q5, %[t], 2\n esp.andq q3, q0, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q4, q1, q7\n esp.vmul.u16 q3, q3, q5\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q5, %[t], 2\n esp.vadd.u16 q3, q3, q4\n esp.vldbc.16.ip q6, %[t], -20\n esp.vadd.u16 q3, q3, q5\n addi %[n], %[n], -1\n esp.vmul.u16 q3, q3, q6\n esp.orq q2, q2, q3\n esp.vst.128.ip q2, %[o], 16\n bnez %[n], 1b\n"
         : [p] "+cr"(p), [o] "+cr"(o), [c] "+cr"(c), [t] "+cr"(t), [n] "+r"(n), [m] "+cr"(m) : [sar] "cr"(6) : "memory");
+}
+static const uint16_t vec_by_table[8] = {0xf800, 1024, 0x7e0, 16, 0x1f, 4096, 32, 1};
+static inline void vec_mix_by(uint16_t *p, const uint16_t *c, uint16_t *v, int n) {
+    static const uint16_t full = 64; const uint16_t *t = vec_by_table, *f = &full;
+    __asm__ volatile("esp.movx.w.sar %[sar]\n"
+        "1: esp.vld.128.ip q0, %[p], 0\n esp.vld.128.ip q1, %[c], 16\n esp.vld.128.ip q2, %[v], 0\n esp.vldbc.16.ip q3, %[f], 0\n esp.zero.q q4\n esp.vldbc.16.ip q7, %[t], 2\n esp.vsub.s16 q3, q3, q2\n esp.vst.128.ip q4, %[v], 16\n"
+        "esp.andq q5, q0, q7\n esp.andq q6, q1, q7\n esp.vmul.u16 q5, q5, q3\n esp.vmul.u16 q6, q6, q2\n esp.vldbc.16.ip q4, %[t], 2\n esp.vadd.u16 q5, q5, q6\n esp.vadd.u16 q4, q4, q5\n esp.andq q4, q4, q7\n esp.vldbc.16.ip q7, %[t], 2\n"
+        "esp.andq q5, q0, q7\n esp.andq q6, q1, q7\n esp.vmul.u16 q5, q5, q3\n esp.vmul.u16 q6, q6, q2\n esp.vadd.u16 q5, q5, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.vadd.u16 q5, q5, q6\n esp.andq q5, q5, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.orq q4, q4, q5\n"
+        "esp.andq q0, q0, q7\n esp.andq q1, q1, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmul.u16 q0, q0, q7\n esp.vmul.u16 q1, q1, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmul.u16 q0, q0, q3\n esp.vmul.u16 q1, q1, q2\n esp.vadd.u16 q0, q0, q7\n esp.vldbc.16.ip q7, %[t], -14\n esp.vadd.u16 q0, q0, q1\n addi %[n], %[n], -1\n esp.vmul.u16 q0, q0, q7\n"
+        "esp.orq q4, q4, q0\n esp.vst.128.ip q4, %[p], 16\n bnez %[n], 1b\n"
+        : [p] "+cr"(p), [c] "+cr"(c), [v] "+cr"(v), [t] "+cr"(t), [f] "+cr"(f), [n] "+r"(n) : [sar] "cr"(6) : "memory");
+}
+static inline void vec_add_by(uint16_t *p, const uint16_t *c, uint16_t *v, int n) {
+    static const uint16_t ones = 0xffff; const uint16_t *t = vec_by_table, *f = &ones;
+    __asm__ volatile("esp.movx.w.sar %[sar]\n"
+        "1: esp.vld.128.ip q0, %[p], 0\n esp.vld.128.ip q1, %[c], 16\n esp.vld.128.ip q2, %[v], 0\n esp.vldbc.16.ip q3, %[f], 0\n esp.zero.q q4\n esp.vldbc.16.ip q7, %[t], 2\n esp.xorq q3, q3, q0\n esp.vst.128.ip q4, %[v], 16\n"
+        "esp.andq q5, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q5, q5, q2\n esp.andq q4, q3, q7\n esp.vadd.u16 q5, q5, q6\n esp.andq q5, q5, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmin.u16 q4, q4, q5\n"
+        "esp.andq q5, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q5, q5, q2\n esp.vadd.u16 q0, q0, q4\n esp.andq q4, q3, q7\n esp.vadd.u16 q5, q5, q6\n esp.andq q5, q5, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmin.u16 q4, q4, q5\n"
+        "esp.andq q5, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q3, q3, q7\n esp.vmul.u16 q5, q5, q6\n esp.vadd.u16 q0, q0, q4\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q5, q5, q2\n esp.vldbc.16.ip q7, %[t], -14\n esp.vadd.u16 q5, q5, q6\n addi %[n], %[n], -1\n esp.vmul.u16 q5, q5, q7\n esp.vmin.u16 q3, q3, q5\n esp.vadd.u16 q0, q0, q3\n"
+        "esp.vst.128.ip q0, %[p], 16\n bnez %[n], 1b\n"
+        : [p] "+cr"(p), [c] "+cr"(c), [v] "+cr"(v), [t] "+cr"(t), [f] "+cr"(f), [n] "+r"(n) : [sar] "cr"(6) : "memory");
 }
 static inline void vec_blend(uint16_t *p, int n, const vec_blend_t *k) {
     const uint16_t *t = k->t; uint16_t *o = p; static const uint16_t masks[2] = {0xf800, 0x7e0}; const uint16_t *m = masks;
@@ -208,11 +236,13 @@ static inline void vec_flip(uint16_t *p, uint16_t *c, int n) {
 #define vec_mul vec_mul_c
 #define vec_mul_part vec_mul_part_c
 #define vec_flip vec_flip_c
+#define vec_mix_by vec_mix_by_c
+#define vec_add_by vec_add_by_c
 #endif
 
 // How many of the random pixels differ between the vector instructions and C: 0 is right.
 static inline uint32_t vec_rnd(uint32_t *s) { *s = *s * 1664525 + 1013904223; return *s >> 8; }
-enum { VEC_BLEND, VEC_MIX, VEC_ADD, VEC_ADD_PART, VEC_FILL, VEC_MUL, VEC_MUL_PART, VEC_FLIP, VEC_COVER, VEC_TURN, VEC_SHADE, VEC_WAYS };
+enum { VEC_BLEND, VEC_MIX, VEC_ADD, VEC_ADD_PART, VEC_FILL, VEC_MUL, VEC_MUL_PART, VEC_FLIP, VEC_COVER, VEC_TURN, VEC_SHADE, VEC_MIX_BY, VEC_ADD_BY, VEC_COVER_MIX, VEC_WAYS };
 static inline void vec_test_each(uint16_t *a, uint16_t *b, uint32_t s, int rounds, uint32_t *by) {      // a, b: places for 64 pixels, on multiples of 16 bytes. by: for each function how often it was wrong
 #define RND vec_rnd(&s)
 #define SAME(a, b, k) { bool bad = false; for (int j = 0; j < 64; j++) if (a[j] != b[j]) { bad = true; a[j] = b[j]; } by[k] += bad; }
@@ -240,6 +270,13 @@ static inline void vec_test_each(uint16_t *a, uint16_t *b, uint32_t s, int round
         const int lead = (int)(RND & 7), all = 1 + (int)(RND % (uint32_t)(64 - lead));
         for (int j = 0; j < 3; j++) { const int top = j == 1 ? 16128 : 15872, z = all < 9 ? 9 : all, u = (int)(RND % (uint32_t)top), w = (int)(RND % (uint32_t)top), f = (w - u) * 8 / z; h.v[j] = (int16_t)(u - f * lead / 8); h.step[j] = (int16_t)f; }
         vec_shade(a, lead, all, &h, d); vec_shade_c(b, lead, all, &h, d); SAME(a, b, VEC_SHADE)
+        uint16_t u[64] __attribute__((aligned(16))), g[64] __attribute__((aligned(16))), h1[64] __attribute__((aligned(16)));
+        for (int j = 0; j < 64; j++) { u[j] = (uint16_t)RND; c[j] = e[j] = (uint16_t)(RND % 65); }
+        vec_mix_by(a, u, c, n); vec_mix_by_c(b, u, e, n); SAME(a, b, VEC_MIX_BY) SAME(c, e, VEC_MIX_BY)
+        for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)(RND % 65);
+        vec_add_by(a, u, c, n); vec_add_by_c(b, u, e, n); SAME(a, b, VEC_ADD_BY) SAME(c, e, VEC_ADD_BY)
+        { static const vec_cover_t area = {{16, 2048, 64, 127}, 11}; for (int j = 0; j < 64; j++) { c[j] = e[j] = (uint16_t)((j & 1 ? -1 : 1) * (int)(RND % 2100)); g[j] = h1[j] = 0; }       // one right after the other, as in the picture
+          vec_cover(g, (int16_t *)c, n, 0, &area); vec_mix_by(a, u, g, n); vec_cover_c(h1, (int16_t *)e, n, 0, &area); vec_mix_by_c(b, u, h1, n); SAME(a, b, VEC_COVER_MIX) SAME(g, h1, VEC_COVER_MIX) }
 #undef SAME
     }
 }

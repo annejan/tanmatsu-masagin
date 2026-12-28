@@ -58,7 +58,7 @@ struct raster {
 typedef struct { uint32_t cover[STRIP_ROWS][WORDS], seen[SEEN][STRIP_ROWS][WORDS], list[LIST]; uint16_t tint[3], part[3][512]; } more_t;       // part: one full channel by coverage, for the colour in tint
 struct raster_work {
     more_t *more;
-    _Alignas(16) int16_t acc[STRIP_ROWS][ACROSS]; uint32_t mark[STRIP_ROWS][WORDS]; uint32_t rows; int left, right; bool dense;     // the rows and the columns (in 1/128) that the shape in hand touched
+    _Alignas(16) int16_t acc[STRIP_ROWS][ACROSS]; uint32_t mark[STRIP_ROWS][WORDS]; uint32_t rows; int left, right, cross; bool dense;     // the rows and the columns (in 1/128) that the shape in hand touched; cross: the height of all its edges together, in 1/256
     _Alignas(4) uint8_t mask[STRIP_ROWS][MASK_W]; bool masked; uint32_t flips, touched; int flip_left, flip_right;      // the rows and the blocks of eight pixels where pixels are to be turned at the next flush
     int strip;
     _Alignas(16) uint16_t shade[STRIP_ROWS][PANEL_W]; uint8_t veil[STRIP_ROWS][VIEW_W];      // colours of a shaded shape, and its alpha where that changes
@@ -66,6 +66,7 @@ struct raster_work {
     uint16_t filled; const uint16_t *part;                // the channels that something was painted in; the table in hand
     const uint32_t (*see)[WORDS];                       // what is visible of the shape in hand, or NULL
     int used; bool full;                                // of the list
+    _Alignas(16) uint16_t part_of[(LEAD + VIEW_W + 7) & ~7];      // how much of each pixel of a row, of 64: zeros between rows
 };
 
 static inline uint16_t rgb565(const float *c) { return (int)(c[0] * 31 + .5f) << 11 | (int)(c[1] * 63 + .5f) << 5 | (int)(c[2] * 31 + .5f); }
@@ -341,7 +342,7 @@ static inline __attribute__((always_inline)) void add_edge_of(raster_work_t *w, 
     int c0 = p->c0, c1 = p->c1, r0 = p->r0, r1 = p->r1, sign = 1;
     if (c0 < c1) { if (c0 < w->left) w->left = c0; if (c1 > w->right) w->right = c1; } else { if (c1 < w->left) w->left = c1; if (c0 > w->right) w->right = c0; }
     if (r0 > r1) { int t = r0; r0 = r1; r1 = t; t = c0; c0 = c1; c1 = t; sign = -1; }
-    const int top = r0 >> 8, end = (r1 - 1) >> 8, a = (r0 + 255) >> 8, b = r1 >> 8; w->rows |= ((2u << end) - 1) & ~((1u << top) - 1);
+    const int top = r0 >> 8, end = (r1 - 1) >> 8, a = (r0 + 255) >> 8, b = r1 >> 8; w->rows |= ((2u << end) - 1) & ~((1u << top) - 1); if (marks) w->cross += r1 - r0;
     if (a > b) { slice(w, top, c0, c1, (r1 - r0) * sign); return; }        // inside one row
     if (c0 == c1) {
         const int x = c0 >> 7, mean = (c0 & 127) * 2, l = x & 31, full = FULL * sign, e = full * mean >> 8; int16_t *C = w->acc[top] + LEAD + x; uint32_t *M = &w->mark[top][x >> 5], bit = 1u << l;
@@ -586,7 +587,7 @@ static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, cons
 #define COVER (how == FLIP ? (((uint32_t)(sum < 0 ? -sum : sum) + FULL / 512) / (FULL / 256)) : (((uint32_t)(sum < 0 ? -sum : sum) + FULL / 128) / (FULL / 64)))
     const uint16_t *const part = how == CLEAN ? w->part : NULL;
     const int first = w->left < 128 ? 0 : (w->left - 128) >> 12; int until = ((w->right + 384) >> 12) + 1; if (until > WORDS) until = WORDS;      // a cell of room for the rounding
-    w->left = VIEW_W * 128; w->right = 0;
+    w->left = VIEW_W * 128; w->right = 0; w->cross = 0;
     for (int r = 0; rows; rows >>= 1, r++) {
         if (!(rows & 1)) continue;
         int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = how == LIST_IT ? NULL : out + r * PANEL_W + BORDER; int16_t *acc = w->acc[r] + LEAD; uint32_t *mark = w->mark[r], carry = 0;
@@ -623,7 +624,7 @@ static FASTMEM __attribute__((noinline)) void rows_solid(raster_work_t *w, const
 enum { LAST = (LEAD + VIEW_W) / 8 };
 _Static_assert(BORDER % 8 == LEAD && (LEAD + VIEW_W) % 8 == 1, "one pixel is left for the last block");
 #define DENSE_ROWS(place, some, others, one) { \
-    const int from = w->left < 128 ? 0 : ((w->left >> 7) - 1 + LEAD) >> 3; int until = ((w->right >> 7) + 2 + LEAD) / 8 + 1; if (until > LAST) until = LAST; w->left = VIEW_W * 128; w->right = 0; w->dense = false; \
+    const int from = w->left < 128 ? 0 : ((w->left >> 7) - 1 + LEAD) >> 3; int until = ((w->right >> 7) + 2 + LEAD) / 8 + 1; if (until > LAST) until = LAST; w->left = VIEW_W * 128; w->right = 0; w->cross = 0; w->dense = false; \
     for (int r = 0; rows; rows >>= 1, r++) { \
         if (!(rows & 1)) continue; \
         int16_t *c = w->acc[r]; uint16_t *p = place; int sum = some; if (sum && until < LAST) sum = others; \
@@ -671,6 +672,39 @@ static FASTMEM void flush(raster_work_t *w, uint16_t *out) { for (int r = 0; w->
 
 // Is it one full channel, added where that channel is empty yet?
 static inline bool clean(const raster_work_t *w, const cmd_t *k) { return k->kind == K_TABLE && k->logic && k->mode == 1 && !k->mask_write && !(k->mask_read && w->masked) && !(w->filled & k->color); }
+// Colours for the pixels at the edges of a shaded shape, from beside them. What has nobody beside it and is a part of the shape takes the longer way.
+static inline FASTMEM void beside(raster_work_t *w, const cmd_t *k, const uint16_t *p, int row, int first, int until) {
+    uint16_t *c = w->shade[row] + BORDER; const uint32_t *h = w->have[row], *mark = w->mark[row]; const uint16_t *v = w->part_of + LEAD; uint32_t before = first ? h[first - 1] >> 31 : 0, carry = 0;
+    for (int i = first; i < until; i++) {
+        const uint32_t here = h[i], none = ~here, right = here >> 1 | (i < WORDS - 1 ? h[i + 1] << 31 : 0), left = here << 1 | before, one = mark[i], edge = one | one << 1 | carry; before = here >> 31; carry = one >> 31;
+        uint16_t *const d = c + i * 32;
+        for (uint32_t m = none & right; m; m &= m - 1) { const int z = first_bit(m); d[z] = d[z + 1]; }
+        for (uint32_t m = none & left & ~right; m; m &= m - 1) { const int z = first_bit(m); d[z] = d[z - 1]; }
+        for (uint32_t m = none & edge & ~left & ~right; m; m &= m - 1) { const int x = i * 32 + first_bit(m); if (x < VIEW_W && v[x] && !HAS(row, x)) gap(w, k, p, row, x); }
+    }
+}
+// Is a shaded shape quicker by eight? Not a sliver with less than an edge and a half in a row, and not one with more than so many blocks of eight pixels
+// for each edge: the runs between its edges are long, and those are quick, a plain copy most of all.
+static inline bool narrow(const raster_work_t *w, uint32_t rows, int blocks) { int n = 0; for (; rows; rows &= rows - 1) n += 256; return w->cross * 2 >= n * 3 && (((w->right - w->left) >> 10) + 1) * n < w->cross * blocks; }
+// Shaded shapes, mixed or added: how much of each pixel of a row first, then all its pixels by eight. Many of these shapes have twenty edges in a row, and one by one their pixels took far longer.
+static inline __attribute__((always_inline)) void rows_by_part(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out, bool add) {
+    const vec_cover_t area = {{FULL / 128, FULL, k->alpha, 127}, 11}; const int from = w->left < 128 ? 0 : ((w->left >> 7) - 1 + LEAD) >> 3; int until = ((w->right >> 7) + 2 + LEAD) / 8 + 1; if (until > LAST) until = LAST;
+    const int first = w->left < 128 ? 0 : (w->left - 128) >> 12; int last = ((w->right + 384) >> 12) + 1; if (last > WORDS) last = WORDS;
+    w->left = VIEW_W * 128; w->right = 0; w->cross = 0; uint16_t *const v = w->part_of;
+    for (int r = 0; rows; rows >>= 1, r++) {
+        if (!(rows & 1)) continue;
+        int16_t *c = w->acc[r]; uint16_t *p = out + r * PANEL_W + BORDER - LEAD; int end = until, sum = vec_cover(v + from * 8, c + from * 8, until - from, 0, &area);
+        if (sum && until < LAST) { sum = vec_cover(v + until * 8, c + until * 8, LAST - until, sum, &area); end = LAST; }
+        c += LAST * 8; sum = (int16_t)(sum + c[0]); c[0] = c[1] = c[2] = 0; int a = (sum < 0 ? -sum : sum) + FULL / 128; if (a > FULL) a = FULL; a = a * k->alpha >> 11; v[LAST * 8] = (uint16_t)a;
+        beside(w, k, p + LEAD, r, first, last); const uint16_t *s = w->shade[r] + BORDER - LEAD;
+        memset(w->mark[r] + first, 0, (size_t)(last - first) * 4); v[LAST * 8] = 0;
+        if (add) vec_add_by(p + from * 8, s + from * 8, v + from * 8, end - from); else vec_mix_by(p + from * 8, s + from * 8, v + from * 8, end - from);
+        if (a) { uint16_t *const d = p + LAST * 8; const uint32_t o = s[LAST * 8]; *d = add ? vec_add1(*d, o, (uint32_t)a) : mix(*d, o, (uint32_t)a); }
+    }
+}
+_Static_assert(FULL == 2048, "the shift by 11 above");
+static FASTMEM __attribute__((noinline)) void parts_shaded(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_by_part(w, k, rows, out, false); }
+static FASTMEM __attribute__((noinline)) void parts_added(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_by_part(w, k, rows, out, true); }
 static inline bool one_channel(uint32_t c) { return c == 0xf800 || c == 0x7e0 || c == 0x1f; }
 static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int strip, uint16_t *out) {
     const cmd_t *k = &q->cmd[cmd];
@@ -685,7 +719,7 @@ static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int st
     if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = 0; w->strip = strip; shade(w, k, strip, rows); }
     const bool masks = k->mask_write || (k->mask_read && w->masked), pure_add = clean(w, k);
     if (!k->mask_write) w->filled |= k->kind == K_TABLE && k->mode == 1 ? k->color : 0xffff;
-    if (pure_add) rows_clean(w, k, rows, out); else if (w->dense) rows_masked(w, k, rows, out); else if (k->kind == K_FLAT && !masks) { if (k->alpha == 64) rows_solid(w, k, rows, out); else rows_flat(w, k, rows, out); } else if (k->kind == K_TABLE && k->logic && !masks) rows_logic(w, k, rows, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) rows_shaded(w, k, rows, out); else if (k->kind == K_SHADED && k->mode == 1 && !k->veiled && !masks) rows_added(w, k, rows, out); else rows_other(w, k, rows, out);
+    if (pure_add) rows_clean(w, k, rows, out); else if (w->dense) rows_masked(w, k, rows, out); else if (k->kind == K_FLAT && !masks) { if (k->alpha == 64) rows_solid(w, k, rows, out); else rows_flat(w, k, rows, out); } else if (k->kind == K_TABLE && k->logic && !masks) rows_logic(w, k, rows, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) (narrow(w, rows, k->alpha == 64 ? 2 : 6) ? parts_shaded : rows_shaded)(w, k, rows, out); else if (k->kind == K_SHADED && k->mode == 1 && !k->veiled && !masks) (narrow(w, rows, 6) ? parts_added : rows_added)(w, k, rows, out); else rows_other(w, k, rows, out);
 }
 
 // ---- the way by a list ----
