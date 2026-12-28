@@ -196,11 +196,14 @@ static void film_task(void *arg) {
     while (!sound_ready()) vTaskDelay(1);
     NOTE("Loaded in %d ms; refresh %u us; internal %u free, largest %u; PSRAM %u free", loaded, (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
-    uint32_t last = panel_refreshes() + 1, pictures = 0, late = 0, second = 0, second_us = 0; int hold = 1; int64_t beat = esp_timer_get_time(); const int64_t began = beat; float slowest = 1e9f;
+    uint32_t last = panel_refreshes() + 1, plan = last, pictures = 0, late = 0, second = 0, second_us = 0; int hold = 1; int64_t beat = esp_timer_get_time(); const int64_t began = beat; float slowest = 1e9f, planned = -1;
     for (;;) {
-        keys(); const int i = panel_free(); uint32_t want = last + (uint32_t)hold; const uint32_t c = panel_refreshes(); if ((int32_t)(want - c) < 2) want = c + 2;
+        keys(); const int i = panel_free(); uint32_t want = last + (uint32_t)hold; if (planned >= 0 && (int32_t)(want - plan) < 0) want = plan;       // its script is worked out already
+        const uint32_t c = panel_refreshes(); if ((int32_t)(want - c) < 2) want = c + 2;
         float t = sound_time(panel_time(want)); if (t >= end) break;
         if (t < 0) t = 0;
+        if (planned >= 0 && (want == plan || t < planned)) t = planned;      // the clock differs by microseconds from call to call
+        plan = want + (uint32_t)hold; planned = sound_time(panel_time(plan)); if (planned > t && planned < end) draw_next(s, planned); else planned = -1;
         int k = scene_of(t); draw_glow(glow_when(t)); const int64_t a = esp_timer_get_time(); draw_us_t u; draw_picture(s, r, t, panel_buffer(i), &u); const uint32_t us = (uint32_t)(esp_timer_get_time() - a);
         const uint32_t got = panel_show(i, want);
         const bool behind = got != want && pictures > 3; sum[k].n++; sum[k].us += us; sum[k].play += u.play; sum[k].geometry += u.geometry; sum[k].strips += u.strips; sum[k].late += behind; sum[k].refreshes += got - last; sum[k].dropped += u.work.dropped; if (us > sum[k].worst) sum[k].worst = us;

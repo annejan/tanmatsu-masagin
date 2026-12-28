@@ -318,7 +318,7 @@ void raster_geometry(raster_t *q, int part) {
 static inline __attribute__((always_inline)) void across(int16_t *A, uint32_t *M, int x, int y, int lo, int hi, int full, int inv, bool marks) {
     int16_t *C = A + x; const int p = ((x + 1) << 7) - lo, q = hi - (y << 7), sq = inv >> 8, first = (p * p * sq) >> 16, rest = (q * q * sq) >> 16;
     if (y == x + 1) { C[0] += first; C[1] += full - first - rest; C[2] += rest; MARK(x, 3u) return; }
-    int before = first, line = (p + 64) * inv; *C++ += first; for (int i = x + 1; i < y; i++, line += inv << 7) { const int v = line >> 16; *C++ += v - before; before = v; }
+    int before = first, line = (p + 64) * inv; *C++ += first; for (int i = x + 1; i < y; i++, line += inv * 128) { const int v = line >> 16; *C++ += v - before; before = v; }
     C[0] += full - rest - before; C[1] += rest;
     if (marks) for (int j = x; j <= y; ) { int l = j & 31, z = 32 - l; if (z > y + 1 - j) z = y + 1 - j; M[j >> 5] |= (0xffffffffu >> (32 - z)) << l; j += z; }
 }

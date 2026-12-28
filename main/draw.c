@@ -70,10 +70,17 @@ static void glowing_strips(int core) {
     if (waits) mixed(w, wait, waits);
     all_sent(w);
 }
+// The script of the next picture is worked out by one core while the other fills strips already. Nothing that fills strips reads it.
+static struct { show_t *show; float time; const show_draw_t *d; uint32_t bg, us; int n; } played, asked;
+void draw_next(show_t *s, float time) { asked.show = s; asked.time = time; }
+static void play(show_t *s, float time) { const int64_t a = esp_timer_get_time(); played.n = show_picture(s, time, &played.d, &played.bg); played.show = s; played.time = time; played.us = (uint32_t)(esp_timer_get_time() - a); }
+static void strips_and_next(int core) { if (!core && asked.show) { play(asked.show, asked.time); asked.show = NULL; } if (glows) glowing_strips(core); else strips(core); }
 void draw_glow(int strength) { glows = cells ? strength : 0; }
 void draw_picture(show_t *s, raster_t *r, float time, uint16_t *panel, draw_us_t *us) {
-    const int64_t a = esp_timer_get_time(); const show_draw_t *d; uint32_t bg; const int n = show_picture(s, time, &d, &bg);
-    const int64_t b = esp_timer_get_time(); now = r; to = panel; raster_begin(r, d, n, bg); both(geometry);
-    const int64_t c = esp_timer_get_time(); if (glows) { for (int i = 0; i < STRIPS; i++) atomic_store(&ready[i], false); both(glowing_strips); } else both(strips);
-    if (us) { us->play = (uint32_t)(b - a); us->geometry = (uint32_t)(c - b); us->strips = (uint32_t)(esp_timer_get_time() - c); us->work = raster_stats(r); }
+    if (played.show != s || played.time != time) play(s, time);
+    played.show = NULL; const uint32_t script = played.us;
+    const int64_t b = esp_timer_get_time(); now = r; to = panel; raster_begin(r, played.d, played.n, played.bg); both(geometry);
+    const int64_t c = esp_timer_get_time(); if (glows) for (int i = 0; i < STRIPS; i++) atomic_store(&ready[i], false);
+    both(strips_and_next);
+    if (us) { us->play = script; us->geometry = (uint32_t)(c - b); us->strips = (uint32_t)(esp_timer_get_time() - c); us->work = raster_stats(r); }
 }
