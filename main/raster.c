@@ -637,6 +637,24 @@ static FASTMEM void rows_clean(raster_work_t *w, const cmd_t *k, uint32_t rows, 
     const vec_cover_t v = vec_cover_make(n);
     DENSE_ROWS(out + r * PANEL_W + BORDER - LEAD, vec_cover(p + from * 8, c + from * 8, until - from, 0, &v), vec_cover(p + until * 8, c + until * 8, LAST - until, sum, &v), *p |= t[(sum + FULL / 128) / (FULL / 64) & 511])
 }
+// Dense shapes that make the mask or are drawn through it: first the area of each pixel, of 64, then runs of the same area.
+static inline bool through_mask(const raster_work_t *w, const cmd_t *k) { return k->kind == K_FLAT && (k->mask_write || (k->mask_read && w->masked && k->alpha == 64)); }
+static FASTMEM void by_mask(raster_work_t *w, const cmd_t *k, uint16_t *p, int row, const uint16_t *c, int x) {
+    uint8_t *m = w->mask[row]; const uint32_t color = k->color;
+    while (x < VIEW_W) {
+        const uint32_t v = c[x]; int e = x + 1;
+        if (e < VIEW_W && c[e] == v) { const uint32_t two = v * 0x10001u; e++; if (!((uintptr_t)(c + e) & 2)) {} else if (e < VIEW_W && c[e] == v) e++; else goto run; while (e + 2 <= VIEW_W && *(const uint32_t *)(c + e) == two) e += 2; if (e < VIEW_W && c[e] == v) e++; }
+    run:
+        if (v) { if (e - x > 2) span(w, k, p, row, x, e, v); else for (int i = x; i < e; i++) { if (k->mask_write) { if (m[i] < v) m[i] = (uint8_t)v; } else { const uint32_t a = (m[i] * v + 32) >> 6; if (a) p[i] = mix(p[i], color, a); } } }
+        x = e;
+    }
+}
+static FASTMEM void rows_masked(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) {
+    static const vec_cover_t v = {{FULL / 128, FULL, 1, 127}, 5}; const uint32_t all = rows; const int left = w->left < 128 ? 0 : (w->left >> 7) - 1;
+    for (uint32_t r = rows; r; r &= r - 1) memset(w->shade[first_bit(r)], 0, sizeof w->shade[0]);
+    DENSE_ROWS(w->shade[r] + BORDER - LEAD, vec_cover(p + from * 8, c + from * 8, until - from, 0, &v), vec_cover(p + until * 8, c + until * 8, LAST - until, sum, &v), { const int a = ((sum < 0 ? -sum : sum) + FULL / 128) / (FULL / 64); *p = (uint16_t)(a > 64 ? 64 : a); })
+    for (uint32_t r = all; r; r &= r - 1) { const int row = first_bit(r); by_mask(w, k, out + row * PANEL_W + BORDER, row, w->shade[row] + BORDER, left); }
+}
 static FASTMEM void rows_logic(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, LOGIC, false); }
 static FASTMEM void rows_shaded(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, SHADED, false); }
 static FASTMEM __attribute__((noinline)) void rows_added(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, ADDED, false); }
@@ -667,7 +685,7 @@ static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int st
     if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = 0; w->strip = strip; shade(w, k, strip, rows); }
     const bool masks = k->mask_write || (k->mask_read && w->masked), pure_add = clean(w, k);
     if (!k->mask_write) w->filled |= k->kind == K_TABLE && k->mode == 1 ? k->color : 0xffff;
-    if (pure_add) rows_clean(w, k, rows, out); else if (k->kind == K_FLAT && !masks) { if (k->alpha == 64) rows_solid(w, k, rows, out); else rows_flat(w, k, rows, out); } else if (k->kind == K_TABLE && k->logic && !masks) rows_logic(w, k, rows, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) rows_shaded(w, k, rows, out); else if (k->kind == K_SHADED && k->mode == 1 && !k->veiled && !masks) rows_added(w, k, rows, out); else rows_other(w, k, rows, out);
+    if (pure_add) rows_clean(w, k, rows, out); else if (w->dense) rows_masked(w, k, rows, out); else if (k->kind == K_FLAT && !masks) { if (k->alpha == 64) rows_solid(w, k, rows, out); else rows_flat(w, k, rows, out); } else if (k->kind == K_TABLE && k->logic && !masks) rows_logic(w, k, rows, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) rows_shaded(w, k, rows, out); else if (k->kind == K_SHADED && k->mode == 1 && !k->veiled && !masks) rows_added(w, k, rows, out); else rows_other(w, k, rows, out);
 }
 
 // ---- the way by a list ----
@@ -775,7 +793,7 @@ FASTMEM void raster_strip(raster_t *q, raster_work_t *w, int strip, uint16_t *ou
                 if (p->r0 != p->r1) { if (!skip) { if (w->dense) add_dense(w, p); else add_edge(w, p); } continue; }
                 if (cmd >= 0 && !skip) resolve(q, w, cmd, strip, out);
                 cmd = p->c0; if (q->cmd[cmd].clear) { flush(w, out); memset(w->mask, 0, sizeof w->mask); w->masked = true; }
-                skip = idle(&walk, cmd); w->dense = !skip && p->c1 >= DENSE && (flips(w, &q->cmd[cmd]) || (one_channel(q->cmd[cmd].color) && clean(w, &q->cmd[cmd])));
+                skip = idle(&walk, cmd); w->dense = !skip && p->c1 >= DENSE && (flips(w, &q->cmd[cmd]) || through_mask(w, &q->cmd[cmd]) || (one_channel(q->cmd[cmd].color) && clean(w, &q->cmd[cmd])));
             }
         if (cmd >= 0 && !skip) resolve(q, w, cmd, strip, out);
     }

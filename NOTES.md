@@ -46,7 +46,7 @@ What to put on the badge for a run:
 4. Results: `/sd/masagin/test.txt` (lines with BENCH and RESULT; the last line of a good run is `AUTORUN done`) and `/sd/masagin/log.txt`.
    A TEST build is silent and goes back to the launcher by itself.
 
-What to look at: "vector instructions: 0 pixels differ from C"; "Keyboard task: raised"; "sound: 0 gaps"; the pictures a second of each scene against SCOUT.md;
+What to look at: "vector instructions: wrong 0 times"; "Keyboard task: raised"; "sound: 0 gaps"; the pictures a second of each scene against SCOUT.md;
 "late" (pictures shown later than drawn for); "0 dropped"; internal memory. A line "internal memory ... PSRAM" from draw.c means the work space did not fit inside the chip.
 
 With somebody at the badge: the normal build. Sound and picture together, Esc, the volume keys, headphones, the credits at the end.
@@ -98,6 +98,28 @@ and compares its three files with the ones that ran on the badge. In the contain
 `work/`, after a check against the sums in `tools/fetch.sh`. In the app only the message about a missing file changed. The message was drawn on the PC.
 The release build was installed from the app repository, with `/sd/masagin` removed first, and played the whole show on the badge the same day, watched by a person. No fault was noticed.
 
+**2026-12-28, 22:36 to 22:53, the faster renderer on the badge** (branch `faster`, a300cf5 with a longer DMA queue; TEST builds under their own name beside the installed app).
+- Whole show, silent: 16,364 pictures in 474.4 s, 34.5 a second (30.3 before), 6 late, 0 dropped, 0 gaps in the sound. Seconds under 20 pictures a second: 28 (67 before), 14 of them
+  in scene 15. Per scene: SCOUT.md.
+- Three strips for each core now. Memory in the chip: 42 KB free after the strips, 19 KB during the show, 15.6 KB at the least.
+- Fault 1, seen in the log: with three strips up to three copies wait, and the DMA's queue held two; the third was copied by the core, with an error line each time. The queue holds four now.
+- Fault 2, **seen by a person**: lines across scene 10, along the panel's rows. The panel's own picture at 283 s has them; the simulator and the PC do not. The running sum of
+  `vec_cover` and `vec_turn` went through memory from one block of eight to the next, and came back wrong now and then. Measured with 480 pixels a row, both cores, 1.5 s each:
+
+  | carry of the sum | without DMA: bad rows | beside the DMA: bad rows |
+  |---|---|---|
+  | `esp.vst.128.ip`, loaded by `esp.vldbc.16.ip` three instructions later | 0 of 112,528 and 0 of 112,608 | 163 of 94,288 and 134 of 94,128 |
+  | the same, with other shifts (`esp.slci.2q`, no `sar.bytes`) | 0 of 112,080 | 112 of 93,904 |
+  | the same, with 8 `nop` in the loop, none of them between that store and that load | 0 of 107,392 and 0 of 107,376 | 0 of 90,592 and 4 of 90,400 |
+  | in a register, never stored | 0 of 113,536 | 0 of 94,752 |
+
+  On one core without the DMA there were 3 bad rows in 62,970 with interrupts off and 0 in 63,714 with them on, so it is not an interrupt.
+  The stored vector was on the task's stack, in the chip's memory. The DMA read the strips, elsewhere in the chip's memory and not in the same cache lines, and wrote to PSRAM.
+  The cause inside the chip is not known. A fence, or more instructions between the store and the load, were not tried.
+- With the sum in a register the panel's own pictures at 283 and 290 s are clean. All other vector functions were right beside the DMA too (33,312 rounds of 8 blocks or fewer).
+- A TEST build now runs that test at each start (`draw_test`): three seconds, both cores, without and with the DMA.
+- Not on the badge yet: this last state as a whole show, and the masks of scene 1 by eight pixels.
+
 ## Lessons for the skill
 
 - A cost model that was fitted to another port gave each scene's mean to 0.8 to 1.3 times. Divide measured by simulated once for each scene after the first badge run, and use that factor for what comes later. Source: SCOUT.md, table. Badge: the first run yes, the use of the factor not yet. Belongs: diagnostics.md.
@@ -117,3 +139,11 @@ The release build was installed from the app repository, with `/sd/masagin` remo
 - Keep the ELF with each fallback binary. `badge_recover` needs the ELF of the build that runs, and a rebuild took three minutes of a 15-minute slot. Source: Builds, second run. Badge: yes. Belongs: unattended.md.
 - An effect of 7 ms can cost half the pictures: with whole refreshes of 16.7 ms a scene went from 52 to 30 a second. Judge it by the slowest second and by eye, and not by the mean only. Source: SCOUT.md, second run. Badge: yes. Belongs: display.md.
 - Try the README in a clean container before a release (`docker run ubuntu:24.04`, only the packages that it names). The fresh clone on the port's own PC passed where the container failed: two Python packages were missing in the README. Source: Builds, for 0.1.0. Badge: not needed. Belongs: releasing.md.
+- Sums of signed areas in 16 bits: with 2048 for a full pixel there is room for 15 shapes on top of each other in one command (count the depth over the whole show first: 9 here). That halves the hottest table in the chip, and eight pixels go through a vector register at once. Source: main/raster.c, FULL; main/vec.h, vec_cover. Badge: yes. Belongs: display.md.
+- One path does not suit all shapes: a few long edges in a strip are fastest with a mark for each touched pixel, and hundreds of short ones with a plain sum over whole rows. Count a shape's edges while they are cut into strips, and choose for each shape and strip. Scene 10 went from 45 to 29 ms on the badge, mean. Source: main/raster.c, DENSE. Badge: yes. Belongs: display.md.
+- Before you make geometry faster, count what of it is never seen. In the slowest scene 4,210 of 4,894 triangles lay beside the picture and were found out only after clipping; in another, 6,535 of 10,202 covered no pixel's middle and still got a full set of gradients. Source: main/raster.c, all_out and speck_t. Badge: yes. Belongs: display.md.
+- What the next picture needs can be worked out while this one is drawn, if the time of the next one is settled a picture ahead. Compare by the refresh that was planned and not by the clock: the clock differs by microseconds from call to call. Source: main/main.c, planned; main/draw.c, draw_next. Badge: yes. Belongs: display.md.
+- Do not store a vector (`esp.vst.128.ip`) and load it again a few instructions later (`esp.vldbc.16.ip`, three later here) while a DMA copies: the load gave the old value in about 1 of 700 rows of 60 blocks (measured: 134 of 94,128 rows; without the DMA 0 of 112,608). Both were on the stack in the chip's memory; the DMA read other cache lines there and wrote to PSRAM. The cause is not known; a fence was not tried. Keep the value in a register: `esp.movi.32.q` to put it in, `esp.src.q` with 14 in `sar.bytes` to carry the last of eight numbers over, `esp.movi.32.a` to take it out. 0 of 94,752, at the same speed. Source: main/vec.h, SUM_OF_8; Builds, 22:36. Badge: yes. Belongs: display.md.
+- Test vector code on the badge under load: both cores, and the DMA beside them as in a picture. A start-up test of a millisecond on one core said "0 differ" while a person saw lines. Source: main/draw.c, draw_test. Badge: yes. Belongs: diagnostics.md.
+- A picture that only the badge draws wrong: keep the panel's own buffer at that second (`run.txt`, second list) before you guess. It told row from column, that the error ran to the end of the row, and so that it was the running sum. Source: main/main.c, kept; tools/rle2png.py. Badge: yes. Belongs: diagnostics.md.
+- When more buffers fit, look at everything that counted on the old number: the DMA queue was two long, and a third strip fell back to a copy by the core. Source: main/draw.c, backlog. Badge: yes. Belongs: display.md.

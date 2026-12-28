@@ -10,4 +10,5 @@ void draw_picture(show_t *, raster_t *, float time, uint16_t *panel, draw_us_t *
 void draw_next(show_t *, float time);                       // before draw_picture: the time of the picture after that one. Its script is worked out meanwhile; a picture for another time (later, never earlier) works out its own
 void draw_glow(int strength);                               // the original's glow from the next picture on: 0 for none, 16 as it is (glow.h)
 void draw_by_cpu(bool);                                     // for tests: strips are copied by the cores in place of the DMA
+int draw_test(uint16_t *panel);                             // TEST builds: how often a vector function was wrong, on both cores with the DMA beside them; three seconds
 uint32_t draw_helper_stack(void);

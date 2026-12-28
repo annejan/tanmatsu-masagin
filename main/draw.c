@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "vec.h"
 
 static const char TAG[] = "draw";
 enum { STRIP = PANEL_W * STRIP_ROWS };
@@ -32,7 +33,7 @@ bool draw_init(void) {
     for (int i = 0; i < 2; i++) {
         worker_t *w = &worker[i]; w->work = fast(raster_work_size()); w->strip[0] = fast(STRIP * 2); w->strip[1] = fast(STRIP * 2); w->strips = 2; w->idle = xSemaphoreCreateCounting(3, 2); if (!w->work || !w->strip[0] || !w->strip[1] || !w->idle) return false;
         void *more = fast(raster_more_size()); if (!more) return false;
-        raster_work_init(w->work, more); async_memcpy_config_t c = ASYNC_MEMCPY_DEFAULT_CONFIG(); c.backlog = 2; c.dma_burst_size = 128;
+        raster_work_init(w->work, more); async_memcpy_config_t c = ASYNC_MEMCPY_DEFAULT_CONFIG(); c.backlog = 4; c.dma_burst_size = 128;
         const esp_err_t r = esp_async_memcpy_install_gdma_axi(&c, &w->dma); if (r != ESP_OK) { w->dma = NULL; ESP_LOGE(TAG, "No DMA copy: %s", esp_err_to_name(r)); }
     }
     // What the glow needs. Without the third strip a core waits for its copy; without the rest there is no glow.
@@ -70,6 +71,21 @@ static void glowing_strips(int core) {
     if (waits) mixed(w, wait, waits);
     all_sent(w);
 }
+#if TEST
+// vec_test on both cores for a second and a half, first alone and then with the DMA beside it as in a picture: a store that is loaded again too soon was wrong only then.
+static uint32_t wrong[2][VEC_WAYS], tested[2];
+static void test_job(int core) {
+    worker_t *w = &worker[core]; int turn = 0; uint16_t a[64] __attribute__((aligned(16))), b[64] __attribute__((aligned(16))); const int64_t from = esp_timer_get_time();
+    for (int k = 0; esp_timer_get_time() - from < 1500000; k++) { uint16_t *s = to ? strip_of(w, &turn) : NULL; vec_test_each(a, b, (uint32_t)k * 77 + 1, 8, wrong[core]); tested[core] += 8; if (s) send(w, k % (STRIPS / 2) + core * (STRIPS / 2), s); }
+    if (to) all_sent(w);
+}
+int draw_test(uint16_t *panel) {
+    int all = 0; for (int dma = 0; dma < 2; dma++) { memset(wrong, 0, sizeof wrong); memset(tested, 0, sizeof tested); to = dma ? panel : NULL; both(test_job);
+        for (int i = 0; i < VEC_WAYS; i++) { const uint32_t n = wrong[0][i] + wrong[1][i]; all += (int)n; if (n) ESP_LOGE(TAG, "Vector function %d: wrong %u times%s", i, (unsigned)n, dma ? " beside the DMA" : ""); }
+        ESP_LOGI(TAG, "Vector instructions%s: %u rounds", dma ? " beside the DMA" : "", (unsigned)(tested[0] + tested[1])); }
+    return all;
+}
+#endif
 // The script of the next picture is worked out by one core while the other fills strips already. Nothing that fills strips reads it.
 static struct { show_t *show; float time; const show_draw_t *d; uint32_t bg, us; int n; } played, asked;
 void draw_next(show_t *s, float time) { asked.show = s; asked.time = time; }

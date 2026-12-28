@@ -80,28 +80,29 @@ static inline uint16_t vec_turn1(uint32_t o, int sum) { uint32_t a = ((uint32_t)
 static inline int vec_turn_c(uint16_t *p, int16_t *c, int n, int sum) { for (n *= 8; n--; p++, c++) { sum = (int16_t)(sum + *c); *c = 0; *p = vec_turn1(*p, sum); } return sum; }
 
 #if defined(__riscv) && !defined(VEC_C)
+// The running sum of eight takes three steps: to each number the one before it, then two before, then four. The sum so far goes in at the first one.
+// It stays in q0 all the way. Stored and loaded again three instructions later, it came back old now and then, but only while the DMA copied beside it: lines in the picture.
+#define SUM_IN "slli %[sum], %[sum], 16\n esp.zero.q q0\n esp.movi.32.q q0, %[sum], 3\n esp.zero.q q7\n"
+#define SUM_OUT "esp.movi.32.a q0, %[sum], 3\n srai %[sum], %[sum], 16\n"
+#define SUM_OF_8 "esp.vld.128.ip q1, %[c], 0\n esp.movx.w.sar.bytes %[s14]\n esp.vst.128.ip q7, %[c], 16\n esp.src.q q2, q0, q7\n esp.vadd.s16 q1, q1, q2\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n" \
+    "esp.movx.w.sar.bytes %[s12]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n esp.movx.w.sar.bytes %[s8]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q0, q1, q2\n esp.vsub.s16 q2, q7, q0\n esp.vmax.s16 q1, q0, q2\n"
 static inline int vec_turn(uint16_t *p, int16_t *c, int n, int sum) {
-    int16_t t[8] __attribute__((aligned(16))), *at = t, *end = t + 7; static const uint16_t table[3] = {4, 2048, 16}; const uint16_t *v = table; *end = (int16_t)sum;
+    static const uint16_t table[3] = {4, 2048, 16}; const uint16_t *v = table;
     __asm__ volatile("esp.movx.w.sar %0" : : "cr"(7));          // the area * 16 >> 7 is of 256
-    __asm__ volatile("esp.vldbc.16.ip q0, %[end], 0\n esp.vldbc.16.ip q3, %[v], 2\n esp.vldbc.16.ip q4, %[v], 2\n esp.vldbc.16.ip q5, %[v], 0\n esp.zero.q q7\n"
-        "1: esp.vld.128.ip q1, %[c], 0\n esp.movx.w.sar.bytes %[end]\n esp.vst.128.ip q7, %[c], 16\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n"
-        "esp.movx.w.sar.bytes %[s12]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n esp.movx.w.sar.bytes %[s8]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q0\n esp.vadd.s16 q1, q1, q2\n"
-        "esp.vst.128.ip q1, %[at], 0\n esp.vsub.s16 q2, q7, q1\n esp.vmax.s16 q1, q1, q2\n esp.vldbc.16.ip q0, %[end], 0\n esp.vadd.s16 q1, q1, q3\n esp.vld.128.ip q2, %[p], 0\n esp.vmin.s16 q1, q1, q4\n addi %[n], %[n], -1\n"
-        "esp.vmul.u16 q1, q1, q5\n esp.vmul.u16 q6, q1, q2\n esp.vadd.s16 q1, q1, q2\n esp.vsub.s16 q1, q1, q6\n esp.vst.128.ip q1, %[p], 16\n bnez %[n], 1b\n"
-        : [p] "+cr"(p), [c] "+cr"(c), [at] "+cr"(at), [end] "+cr"(end), [v] "+cr"(v), [n] "+r"(n) : [s12] "cr"(12), [s8] "cr"(8) : "memory");
-    return t[7];
+    __asm__ volatile(SUM_IN "esp.vldbc.16.ip q3, %[v], 2\n esp.vldbc.16.ip q4, %[v], 2\n esp.vldbc.16.ip q5, %[v], 0\n"
+        "1: " SUM_OF_8 "esp.vadd.s16 q1, q1, q3\n esp.vld.128.ip q2, %[p], 0\n esp.vmin.s16 q1, q1, q4\n addi %[n], %[n], -1\n"
+        "esp.vmul.u16 q1, q1, q5\n esp.vmul.u16 q6, q1, q2\n esp.vadd.s16 q1, q1, q2\n esp.vsub.s16 q1, q1, q6\n esp.vst.128.ip q1, %[p], 16\n bnez %[n], 1b\n" SUM_OUT
+        : [p] "+cr"(p), [c] "+cr"(c), [v] "+cr"(v), [n] "+r"(n), [sum] "+cr"(sum) : [s14] "cr"(14), [s12] "cr"(12), [s8] "cr"(8) : "memory");
+    return sum;
 }
 static inline int vec_cover(uint16_t *p, int16_t *c, int n, int sum, const vec_cover_t *k) {
-    int16_t t[8] __attribute__((aligned(16))), *at = t, *end = t + 7; const uint16_t *v = k->t; *end = (int16_t)sum;
-    // Three steps make the running sum of eight: to each number the one before it, then two before, then four. The address of end stands for the first shift: 14 in its last four bits.
+    const uint16_t *v = k->t;
     __asm__ volatile("esp.movx.w.sar %0" : : "cr"(k->shift));
-    __asm__ volatile("esp.vldbc.16.ip q0, %[end], 0\n esp.vldbc.16.ip q3, %[v], 2\n esp.vldbc.16.ip q4, %[v], 2\n esp.vldbc.16.ip q5, %[v], 2\n esp.vldbc.16.ip q6, %[v], 0\n esp.zero.q q7\n"
-        "1: esp.vld.128.ip q1, %[c], 0\n esp.movx.w.sar.bytes %[end]\n esp.vst.128.ip q7, %[c], 16\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n"
-        "esp.movx.w.sar.bytes %[s12]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q2\n esp.movx.w.sar.bytes %[s8]\n esp.src.q q2, q7, q1\n esp.vadd.s16 q1, q1, q0\n esp.vadd.s16 q1, q1, q2\n"
-        "esp.vst.128.ip q1, %[at], 0\n esp.vsub.s16 q2, q7, q1\n esp.vmax.s16 q1, q1, q2\n esp.vldbc.16.ip q0, %[end], 0\n esp.vadd.s16 q1, q1, q3\n esp.vld.128.ip q2, %[p], 0\n esp.vmin.s16 q1, q1, q4\n addi %[n], %[n], -1\n"
-        "esp.vmul.u16 q1, q1, q5\n esp.andq q1, q1, q6\n esp.orq q1, q1, q2\n esp.vst.128.ip q1, %[p], 16\n bnez %[n], 1b\n"
-        : [p] "+cr"(p), [c] "+cr"(c), [at] "+cr"(at), [end] "+cr"(end), [v] "+cr"(v), [n] "+r"(n) : [s12] "cr"(12), [s8] "cr"(8) : "memory");
-    return t[7];
+    __asm__ volatile(SUM_IN "esp.vldbc.16.ip q3, %[v], 2\n esp.vldbc.16.ip q4, %[v], 2\n esp.vldbc.16.ip q5, %[v], 2\n esp.vldbc.16.ip q6, %[v], 0\n"
+        "1: " SUM_OF_8 "esp.vadd.s16 q1, q1, q3\n esp.vld.128.ip q2, %[p], 0\n esp.vmin.s16 q1, q1, q4\n addi %[n], %[n], -1\n"
+        "esp.vmul.u16 q1, q1, q5\n esp.andq q1, q1, q6\n esp.orq q1, q1, q2\n esp.vst.128.ip q1, %[p], 16\n bnez %[n], 1b\n" SUM_OUT
+        : [p] "+cr"(p), [c] "+cr"(c), [v] "+cr"(v), [n] "+r"(n), [sum] "+cr"(sum) : [s14] "cr"(14), [s12] "cr"(12), [s8] "cr"(8) : "memory");
+    return sum;
 }
 static inline void vec_fill(uint16_t *p, int n, uint16_t c) {
     const uint16_t v = c, *t = &v; int four = n >> 2, one = n & 3;
@@ -211,35 +212,35 @@ static inline void vec_flip(uint16_t *p, uint16_t *c, int n) {
 
 // How many of the random pixels differ between the vector instructions and C: 0 is right.
 static inline uint32_t vec_rnd(uint32_t *s) { *s = *s * 1664525 + 1013904223; return *s >> 8; }
-static inline int vec_test(uint16_t *a, uint16_t *b) {      // two places for 64 pixels, on multiples of 16 bytes
-    uint32_t s = 1; int bad = 0;
+enum { VEC_BLEND, VEC_MIX, VEC_ADD, VEC_ADD_PART, VEC_FILL, VEC_MUL, VEC_MUL_PART, VEC_FLIP, VEC_COVER, VEC_TURN, VEC_SHADE, VEC_WAYS };
+static inline void vec_test_each(uint16_t *a, uint16_t *b, uint32_t s, int rounds, uint32_t *by) {      // a, b: places for 64 pixels, on multiples of 16 bytes. by: for each function how often it was wrong
 #define RND vec_rnd(&s)
-    for (int i = 0; i < 1000; i++) {
+#define SAME(a, b, k) { bool bad = false; for (int j = 0; j < 64; j++) if (a[j] != b[j]) { bad = true; a[j] = b[j]; } by[k] += bad; }
+    for (int i = 0; i < rounds; i++) {
         for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
-        const vec_blend_t k = vec_blend_make(RND & 0xffff, (uint32_t)(i % 65)); vec_blend(a, 1 + (i & 7), &k); vec_blend_c(b, 1 + (i & 7), &k); for (int j = 0; j < 64; j++) bad += a[j] != b[j];
-        static uint16_t c[64] __attribute__((aligned(16))), e[64] __attribute__((aligned(16))); const int n = 1 + (i & 7);
-#define SAME for (int j = 0; j < 64; j++) bad += a[j] != b[j];
+        const vec_blend_t k = vec_blend_make(RND & 0xffff, (uint32_t)(i % 65)); vec_blend(a, 1 + (i & 7), &k); vec_blend_c(b, 1 + (i & 7), &k);  SAME(a, b, VEC_BLEND)
+        uint16_t c[64] __attribute__((aligned(16))), e[64] __attribute__((aligned(16))); const int n = 1 + (i & 7);
         for (int j = 0; j < 64; j++) c[j] = (uint16_t)RND;
-        const vec_mix_t x = vec_mix_make((uint32_t)(i % 65)); vec_mix(a, c, n, &x); vec_mix_c(b, c, n, &x); SAME
-        const vec_add_t y = vec_add_make((uint32_t)(i % 65)); vec_add(a, c, n, &y); vec_add_c(b, c, n, &y); SAME
-        { const int x0 = (int)(RND % 63), n0 = 1 + (int)(RND % (uint32_t)(64 - x0)); vec_add_part(a, c, x0, n0, &y); vec_add_part_c(b, c, x0, n0, &y); SAME }
-        vec_fill(a, n, (uint16_t)i); vec_fill_c(b, n, (uint16_t)i); SAME
+        const vec_mix_t x = vec_mix_make((uint32_t)(i % 65)); vec_mix(a, c, n, &x); vec_mix_c(b, c, n, &x); SAME(a, b, VEC_MIX)
+        const vec_add_t y = vec_add_make((uint32_t)(i % 65)); vec_add(a, c, n, &y); vec_add_c(b, c, n, &y); SAME(a, b, VEC_ADD)
+        { const int x0 = (int)(RND % 63), n0 = 1 + (int)(RND % (uint32_t)(64 - x0)); vec_add_part(a, c, x0, n0, &y); vec_add_part_c(b, c, x0, n0, &y); SAME(a, b, VEC_ADD_PART) }
+        vec_fill(a, n, (uint16_t)i); vec_fill_c(b, n, (uint16_t)i); SAME(a, b, VEC_FILL)
         for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
-        vec_mul(a, c, n); vec_mul_c(b, c, n); SAME
+        vec_mul(a, c, n); vec_mul_c(b, c, n); SAME(a, b, VEC_MUL)
         for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
-        { const int x0 = (int)(RND % 63), n0 = 1 + (int)(RND % (uint32_t)(64 - x0)); vec_mul_part(a, c, x0, n0); vec_mul_part_c(b, c, x0, n0); SAME }
+        { const int x0 = (int)(RND % 63), n0 = 1 + (int)(RND % (uint32_t)(64 - x0)); vec_mul_part(a, c, x0, n0); vec_mul_part_c(b, c, x0, n0); SAME(a, b, VEC_MUL_PART) }
         for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)(RND % 257);
-        vec_flip(a, c, n); vec_flip_c(b, e, n); SAME for (int j = 0; j < 64; j++) bad += c[j] != e[j];
+        vec_flip(a, c, n); vec_flip_c(b, e, n); SAME(a, b, VEC_FLIP) SAME(c, e, VEC_FLIP)
         for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)((int)(RND % 4097) - 2048);
-        for (int j = 0, z = 0; j < 64; j++) { z = (int16_t)(z + (int16_t)c[j]); if (z > 20000 || z < -20000) { c[j] = e[j] = 0; z = 0; } }      // far from the ends, where a sum may stop on the chip
-        const vec_cover_t q = vec_cover_make(i % 3); bad += vec_cover(a, (int16_t *)c, n, (int16_t)(i * 7 - 3500), &q) != vec_cover_c(b, (int16_t *)e, n, (int16_t)(i * 7 - 3500), &q); SAME for (int j = 0; j < 64; j++) bad += c[j] != e[j];
+        for (int j = 0, z = 0; j < 64; j++) { z = (int16_t)(z + (int16_t)c[j]); if (z > 14000 || z < -14000) { c[j] = e[j] = 0; z = 0; } }      // the sum of any part stays inside 16 bits: on the chip it would stop at the ends
+        const vec_cover_t q = vec_cover_make(i % 3); by[VEC_COVER] += vec_cover(a, (int16_t *)c, n, (int16_t)(i * 7 - 3500), &q) != vec_cover_c(b, (int16_t *)e, n, (int16_t)(i * 7 - 3500), &q); SAME(a, b, VEC_COVER) SAME(c, e, VEC_COVER)
         for (int j = 0; j < 64; j++) { a[j] = b[j] = (uint16_t)(RND % 257); c[j] = e[j] = (uint16_t)((j & 1 ? -1 : 1) * (int)(RND % 2100)); }
-        bad += vec_turn(a, (int16_t *)c, n, (int16_t)(i * 7 - 3500)) != vec_turn_c(b, (int16_t *)e, n, (int16_t)(i * 7 - 3500)); SAME for (int j = 0; j < 64; j++) { bad += c[j] != e[j]; a[j] = b[j] = (uint16_t)RND; }
+        by[VEC_TURN] += vec_turn(a, (int16_t *)c, n, (int16_t)(i * 7 - 3500)) != vec_turn_c(b, (int16_t *)e, n, (int16_t)(i * 7 - 3500)); SAME(a, b, VEC_TURN) SAME(c, e, VEC_TURN) for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
         vec_shade_t h; int16_t d[16] __attribute__((aligned(16))); for (int j = 0; j < 8; j++) { const int o = RND & 15; d[j] = (int16_t)(o * 30); d[j + 8] = (int16_t)(o * 15); }
         const int lead = (int)(RND & 7), all = 1 + (int)(RND % (uint32_t)(64 - lead));
         for (int j = 0; j < 3; j++) { const int top = j == 1 ? 16128 : 15872, z = all < 9 ? 9 : all, u = (int)(RND % (uint32_t)top), w = (int)(RND % (uint32_t)top), f = (w - u) * 8 / z; h.v[j] = (int16_t)(u - f * lead / 8); h.step[j] = (int16_t)f; }
-        vec_shade(a, lead, all, &h, d); vec_shade_c(b, lead, all, &h, d); SAME
+        vec_shade(a, lead, all, &h, d); vec_shade_c(b, lead, all, &h, d); SAME(a, b, VEC_SHADE)
 #undef SAME
     }
-    return bad;
 }
+static inline int vec_test(uint16_t *a, uint16_t *b) { uint32_t by[VEC_WAYS] = {0}; int bad = 0; vec_test_each(a, b, 1, 1000, by); for (int i = 0; i < VEC_WAYS; i++) bad += (int)by[i]; return bad; }
