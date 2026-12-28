@@ -8,6 +8,8 @@
 // TEST=1 (make build TEST=1) is for runs with nobody there: the amplifier stays off, the codec gets zeros, and the numbers go to
 // the console and to /sd/masagin/log.txt. /sd/masagin/run.txt may hold "FROM TO TIME,TIME,...": seconds, and the times to keep the
 // panel's own picture of (/sd/masagin/shot-*.rle, tools/rle2png.py); or "bench TIME TIME ..." or "crash" or "hang".
+// "shots TIME TIME ...": the panel's own picture at each of those times, and no show.
+// "loud" before FROM: the music is heard, at volume 60.
 #ifndef TEST
 #define TEST 0
 #endif
@@ -99,19 +101,26 @@ static bool more(file_t *f) {               // the next piece; false on an error
 static const char MISSING[] = "The show's files are not there, or not whole.\n\nInstall Masagin again from the app repository on the SD card, or copy loader.dat, masagin.dat and masagin.ogg to the folder masagin on the card.";
 
 // ---- how long a picture stays: whole refreshes, as many as drawing needs, and steady ----
-static struct { float peak; int hold, easy; } pace = {.hold = 1};
+// The second longest of the last four pictures counts, so that a single long one costs one late picture and not seconds of a slow show.
 static int pace_next(uint32_t us) {
-    pace.peak = (float)us > pace.peak ? (float)us : pace.peak + ((float)us - pace.peak) * .15f; const float period = (float)panel_period_us; const int need = (int)ceilf((pace.peak + 1200) / period);
-    if (need > pace.hold) { pace.hold = need; pace.easy = 0; }
-    else if (need < pace.hold && pace.peak + 2500 < period * (float)(pace.hold - 1)) { if (++pace.easy > 5) { pace.hold--; pace.easy = 0; } }
-    else pace.easy = 0;
-    return pace.hold;
+    static uint32_t last[4]; static int at, hold = 1; last[at++ & 3] = us; uint32_t a = 0, b = 0;
+    for (int i = 0; i < 4; i++) { if (last[i] > a) { b = a; a = last[i]; } else if (last[i] > b) b = last[i]; }
+    const float period = (float)panel_period_us; const int need = (int)ceilf(((float)b + 1200) / period), safe = (int)ceilf(((float)a + 2500) / period);
+    if (need > hold) hold = need;
+    else if (safe < hold) hold = safe;
+    return hold;
 }
 
 #if TEST
 static void save(const char *name, const uint16_t *p) {     // runs of 16-bit pixels: count, pixel
     FILE *f = fopen(name, "wb"); if (!f) { ESP_LOGE(TAG, "%s not written", name); return; }
     static uint16_t b[2048]; int k = 0; const int n = PANEL_W * PANEL_H; for (int i = 0; i < n;) { int j = i + 1; while (j < n && p[j] == p[i] && j - i < 65535) j++; b[k++] = (uint16_t)(j - i); b[k++] = p[i]; i = j; if (k == 2048) { fwrite(b, 2, 2048, f); k = 0; } } fwrite(b, 2, (size_t)k, f); fclose(f);
+}
+static void shots(show_t *s, raster_t *r, FILE *f) {
+    float t; while (fscanf(f, "%f", &t) == 1) {
+        show_rewind(s); uint16_t *p = panel_buffer(panel_free()); draw_picture(s, r, t - 1 / 30.f, p, NULL); draw_picture(s, r, t, p, NULL);
+        esp_cache_msync(p, PANEL_W * PANEL_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C); char name[48]; snprintf(name, sizeof name, OWN "/shot-%05d.rle", (int)(t * 100 + .5f)); save(name, p); tpk_crashlog_progress(); NOTE("SHOT %s", name);
+    }
 }
 static void bench(show_t *s, raster_t *r, FILE *f) {        // each time: ten pictures from there on, copied by the DMA and by the cores
     float t; while (fscanf(f, "%f", &t) == 1) for (int cpu = 0; cpu < 2; cpu++) {
@@ -146,18 +155,25 @@ static void film_task(void *arg) {
     float from = 0, end = sound_length();
 #if TEST
     { static uint16_t x[64] __attribute__((aligned(16))), y[64] __attribute__((aligned(16))); NOTE("RESULT vector instructions: %d pixels differ from C", vec_test(x, y)); }
-    static float stop[24]; static uint16_t *kept[24]; int stops = 0, at = 0;
+    bool loud = false; static float stop[24]; static uint16_t *kept[24]; int stops = 0, at = 0;
     { FILE *f = fopen(OWN "/run.txt", "r"); char word[8] = "", list[200] = "";
       if (f && fscanf(f, "%7s", word) == 1) {
           if (!strcmp(word, "bench")) { bench(s, r, f); fclose(f); leave(); }
+          if (!strcmp(word, "shots")) { shots(s, r, f); fclose(f); leave(); }
           if (!strcmp(word, "crash")) abort();
           if (!strcmp(word, "hang")) for (;;) vTaskDelay(1);
-          rewind(f); float to = 0; if (fscanf(f, "%f %f %199s", &from, &to, list) >= 2 && to > from && to < end) end = to;
+          loud = !strcmp(word, "loud"); if (!loud) rewind(f);
+          float to = 0; if (fscanf(f, "%f %f %199s", &from, &to, list) >= 2 && to > from && to < end) end = to;
           for (char *c = list; *c && stops < 24;) { char *e; stop[stops] = strtof(c, &e); if (e == c) break; if ((kept[stops] = heap_caps_malloc(PANEL_W * PANEL_H * 2, MALLOC_CAP_SPIRAM))) stops++; c = *e == ',' ? e + 1 : e; }
       }
       if (f) fclose(f); NOTE("AUTORUN from %.1f s to %.1f s, %d pictures kept", (double)from, (double)end, stops); }
 #endif
-    if (!sound_start(from, TEST)) fatal("The sound does not start, and the show follows it.");
+#if TEST
+    const bool started = sound_start(from, !loud); if (loud) sound_volume(60);
+#else
+    const bool started = sound_start(from, false);
+#endif
+    if (!started) fatal("The sound does not start, and the show follows it.");
     while (!sound_ready()) vTaskDelay(1);
     NOTE("Loaded in %d ms; refresh %u us; internal %u free, largest %u; PSRAM %u free", loaded, (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
@@ -173,7 +189,9 @@ static void film_task(void *arg) {
 #if TEST
         if (at < stops && t >= stop[at]) { esp_cache_msync(panel_buffer(i), PANEL_W * PANEL_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C); memcpy(kept[at++], panel_buffer(i), PANEL_W * PANEL_H * 2); }
 #endif
-        const int64_t n = esp_timer_get_time(); if (n - beat >= 1000000) { const float fps = (float)second * 1e6f / (float)(n - beat); if (fps < slowest) slowest = fps; ESP_LOGI(TAG, "%5.1f s, scene %d: %.1f pictures a second, %.1f ms, late %u, held %d", (double)t, k + 1, (double)fps, second_us / 1e3 / second, (unsigned)late, hold); beat = n; second = second_us = 0; }
+        const int64_t n = esp_timer_get_time(); if (n - beat >= 1000000) {
+            if (TEST) ESP_LOGI(TAG, "SYNC %.4f s on the panel in %d us", (double)t, (int)(panel_time(got) - esp_timer_get_time()));
+             const float fps = (float)second * 1e6f / (float)(n - beat); if (fps < slowest) slowest = fps; ESP_LOGI(TAG, "%5.1f s, scene %d: %.1f pictures a second, %.1f ms, late %u, held %d", (double)t, k + 1, (double)fps, second_us / 1e3 / second, (unsigned)late, hold); beat = n; second = second_us = 0; }
     }
     uint32_t gaps, longest, stack; float share; sound_stats(&gaps, &longest, &share, &stack); const double took = (double)(esp_timer_get_time() - began) / 1e6;
     NOTE("RESULT %u pictures in %.1f s: %.2f a second, %u late, the slowest second %.1f", (unsigned)pictures, took, pictures / took, (unsigned)late, (double)slowest);

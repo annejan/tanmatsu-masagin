@@ -9,7 +9,8 @@ code run in a simulator, **[est]** estimated.
 
 The whole show, at the full 800x480, with smooth edges and its own colours, from our own player and our own software renderer.
 
-- **Speed [sim, not yet on a badge]**: mean 26 ms for a picture on two cores, half of the show under 17 ms (60 pictures a second),
+- **Speed on the badge** (first run, 2026-12-28, whole show, music heard): 31.5 pictures a second over 474 s, no gap in the sound.
+- **Speed [sim]**: mean 26 ms for a picture on two cores, half of the show under 17 ms (60 pictures a second),
   nine of ten under 59 ms, worst 119 ms. Scenes 1 to 8, 11, 12, 14 and 16 run at 31 to 60 pictures a second, 9 at 22; scenes 10 and 15 are the problem (13 and 14), then 13 (18).
 - **Memory**: 7.0 MB for the packed show, 6.1 MB for the music, 6 MB for the edges of a picture, 2.3 MB for three pictures of the
   panel: 22 of 32 MB. Internal memory: 74 KB of work space for each core [PC, sizes of the structures].
@@ -82,26 +83,27 @@ from PSRAM, are that port's, fitted to its badge runs, where the parts of a pict
 have in it: both cores waiting for the same PSRAM, the sound (14 % of a core for Vorbis [port: supertux NOTES.md, 72fb182]), and copying
 the strips to the panel's picture (768,000 bytes by DMA: 5.1 ms beside the drawing, 0.2 ms of a core [port: third-core NOTES.md, 2589f35]).
 
+The last two columns are the badge's, 2026-12-28, whole show, with the pacing of that build (see NOTES.md: it held pictures too long after one slow one); the others are:
 ms for a picture; "a second" is what the mean gives, with a tenth off for sound and memory [est]:
 
-| scene | mean | 9 of 10 | worst | a second |
-|---|---|---|---|---|
-| 1 flute part | 21 | 44 | 46 | 44 |
-| 2 belly dub | 18 | 32 | 36 | 49 |
-| 3 mystic dub | 28 | 45 | 55 | 32 |
-| 4 stalling angle | 16 | 20 | 44 | 57 |
-| 5 SID revival | 25 | 39 | 41 | 36 |
-| 6 better land | 9 | 15 | 16 | 60 |
-| 7 sugar fairy | 20 | 42 | 44 | 45 |
-| 8 it's all right | 4 | 4 | 15 | 60 |
-| 9 eternal happiness | 42 | 68 | 69 | 21 |
-| 10 turbulences | 68 | 84 | 84 | 13 |
-| 11 au revoir | 14 | 18 | 18 | 60 |
-| 12 ready steady go | 25 | 55 | 64 | 36 |
-| 13 evolution | 51 | 64 | 72 | 18 |
-| 14 alien visit | 12 | 19 | 21 | 60 |
-| 15 showdown | 63 | 115 | 119 | 14 |
-| 16 credits | 7 | 5 | 42 | 60 |
+| scene | mean | 9 of 10 | worst | a second | mean on the badge | a second on the badge |
+|---|---|---|---|---|---|---|
+| 1 flute part | 21 | 44 | 46 | 44 | 21 | 30.4 |
+| 2 belly dub | 18 | 32 | 36 | 49 | 17 | 38.4 |
+| 3 mystic dub | 28 | 45 | 55 | 32 | 30 | 17.0 |
+| 4 stalling angle | 16 | 20 | 44 | 57 | 15 | 33.6 |
+| 5 SID revival | 25 | 39 | 41 | 36 | 29 | 24.3 |
+| 6 better land | 9 | 15 | 16 | 60 | 12 | 52.4 |
+| 7 sugar fairy | 20 | 42 | 44 | 45 | 26 | 26.7 |
+| 8 it's all right | 4 | 4 | 15 | 60 | 6 | 57.9 |
+| 9 eternal happiness | 42 | 68 | 69 | 21 | 35 | 21.4 |
+| 10 turbulences | 68 | 84 | 84 | 13 | 62 | 13.9 |
+| 11 au revoir | 14 | 18 | 18 | 60 | 17 | 31.4 |
+| 12 ready steady go | 25 | 55 | 64 | 36 | 19 | 32.9 |
+| 13 evolution | 51 | 64 | 72 | 18 | 59 | 12.7 |
+| 14 alien visit | 12 | 19 | 21 | 60 | 15 | 38.3 |
+| 15 showdown | 63 | 115 | 119 | 14 | 59 | 12.1 |
+| 16 credits | 7 | 5 | 42 | 60 | 7 | 58.7 |
 
 The panel shows 60 pictures a second at the most [port: supertux]; pictures are dropped, never time.
 

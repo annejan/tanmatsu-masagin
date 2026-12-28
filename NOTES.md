@@ -38,6 +38,7 @@ What to put on the badge for a run:
    - `bench 6.8 59.6 138.7 260.5 293 366.1 421 425`: the time of a picture at those seconds, with the DMA and with the cores copying. About 20 s. First run.
    - `0 0 20,65,140,252,293,366,421,455`: the whole show (474 s), and the panel's own picture kept at those seconds (0.75 MB of PSRAM each, room for about 8), written as
      `/sd/masagin/shot-<hundredths>.rle`; `tools/rle2png.py` makes a PNG of it.
+   - `loud 0 0`: the whole show with its music, at volume 60. `shots 20 65 ...`: only the panel's pictures at those seconds.
    - `crash`, `hang`: tests of the crash report.
    Without the file the whole show plays.
 4. Results: `/sd/masagin/test.txt` (lines with BENCH and RESULT; the last line of a good run is `AUTORUN done`) and `/sd/masagin/log.txt`.
@@ -50,10 +51,24 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
 
 ## Builds
 
-None on a badge yet. TEST=1, the normal build and RELEASE=1 compile (2026-12-28).
+**2026-12-28, first runs on the badge**, 2d6dde1 plus what became the next commit. Nothing crashed; the vector code gives the pixels of C on the chip.
+- Bench, eight places, the mean of ten pictures from each: 34 to 109 ms, 0.64 to 1.24 times the simulator's time for the first of them (the pictures change within those ten);
+  mean of the eight 65 ms against 72. The DMA copy is 1.8 to 3.6 ms a picture faster than the cores' copy.
+- Whole show, volume 60: 14,942 pictures in 474.4 s, 31.5 a second, 6 late, 0 shapes dropped, 0 gaps, Vorbis 7.4 % of a core (longest block 3.4 ms of 11.6).
+  Loading 2.3 s. Internal memory 133 KB free (120 at the least), PSRAM 10.8 MB free. Per scene: SCOUT.md.
+- Sound against picture, by the laptop's microphone and the console's SYNC lines on one clock: music minus picture +2 ms at 36 s, +9 ms at 446 s, evenly growing, which is
+  16 millionths: the size of a difference between two crystals, so it does not show whether the badge or the microphone drifts. (The recording began at 31 s.)
+- 17 pictures of the panel's own buffer look as they should.
+- Fault: one picture of 220 ms at about 61 s (scene 3) made the pacing hold every picture for 14 refreshes and give back one refresh at a time: seven seconds at 4 to 7 pictures a second
+  where drawing took 30 to 70 ms. `pace_next` now takes the second longest of the last four and lets go at once. By a model on the PC with the badge's mean times: 34 to 36 a second,
+  scene 3 from 24 to 29. Not on a badge yet.
+- The normal build: 15 s heard and logged, then sent to the launcher over JTAG. Esc, the volume keys and headphones were not tried.
 
 ## Lessons for the skill
 
+- Sound and picture together, proven without a person: the app logs "SYNC <show second> on the panel in <us>", a script on the PC reads the microphone and the console with one clock, and find-sound.py's search gives the music's place for each window of 20 s. It gave the place to a few ms. Source: NOTES.md, Builds. Badge: yes. Belongs: audio.md.
+- Pacing by whole refreshes: never let the longest picture decide how long the next ones are held; one of 220 ms cost seven seconds. Source: main/main.c, pace_next. Badge: the fault yes, the repair no. Belongs: display.md.
+- The descent3 simulator, with half of the work for each core, foretold which scenes are slow and their mean times before any badge run: 0.76 to 1.29 times for the scenes over 20 ms, up to 3.2 ms too low for the fast ones (the badge's mean is over the pictures that it showed, more of the quick ones). Source: SCOUT.md, table. Badge: yes. Belongs: diagnostics.md.
 - Vector instructions with a test beside them: each function has a twin in C, `vec_test()` compares both on random pixels in the simulator (also with multiplications that stop at 65535, as the chip's do) and at the start of a test build. Source: main/vec.h. Badge: no. Belongs: display.md.
 - A profile by source line named single pixels and row starts, not the fill, as the cost of gradients: a histogram of run lengths by kind of fill tells how much vector code can win before it is written. Source: main/raster.c. Badge: no. Belongs: diagnostics.md.
 - Vector shows and games made of triangles: join the triangles of one colour to outlines on the PC first (an edge that two triangles share, in opposite directions, goes away). Summing signed areas along a row then gives exact smooth edges without a sort, and the cost follows the rows crossed by true edges. Source: tools/pack.py, main/raster.c. Badge: no. Belongs: choosing.md.

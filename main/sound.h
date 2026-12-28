@@ -12,5 +12,6 @@ bool  sound_ready(void);                                    // the clock can be 
 float sound_time(int64_t us);                               // the song's time that is heard at that moment of esp_timer
 void  sound_stop(void);
 void  sound_key(int step);                                  // volume, in percent
+void  sound_volume(int to);         // 0 to 100
 void  sound_jack(bool phones);                              // headphones went in or out
 void  sound_stats(uint32_t *gaps, uint32_t *longest_us, float *share, uint32_t *stack);

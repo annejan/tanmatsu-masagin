@@ -62,5 +62,6 @@ bool  sound_ready(void) { return clock_ok; }
 float sound_time(int64_t us) { return (float)(us - base_us) / 1e6f; }
 void  sound_stop(void) { bsp_audio_set_amplifier(false); run = false; for (int i = 0; i < 40 && task; i++) vTaskDelay(pdMS_TO_TICKS(10)); }
 void  sound_key(int step) { volume += step; volume = volume < 0 ? 0 : volume > 100 ? 100 : volume; apply(); }
+void  sound_volume(int to) { volume = to; apply(); }
 void  sound_jack(bool in) { if (in == phones) return; phones = in; volume = launcher_volume(); apply(); }
 void  sound_stats(uint32_t *g, uint32_t *l, float *share, uint32_t *stack) { *g = gaps; *l = longest; *share = all_us ? 100.f * (float)busy_us / (float)all_us : 0; *stack = task ? uxTaskGetStackHighWaterMark(task) : 0; }
