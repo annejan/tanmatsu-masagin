@@ -257,7 +257,7 @@ static FASTMEM __attribute__((noinline)) void slice(raster_work_t *w, int row, i
     int32_t *A = w->acc[row]; uint32_t *M = w->mark[row]; int x = a >> 7, y = b >> 7; if (x == y) { CELL(A, M, x, dy, a + b - (x << 8)) return; }
     if (a > b) { int t = a; a = b; b = t; x = a >> 7; y = b >> 7; }
     int k = (dy * 65536) / (b - a), done = 0;
-    for (int from = a; x <= y; x++) { int to = x == y ? b : (x + 1) << 7, sum = x == y ? dy : (k * (to - a)) >> 16; if (to > from) CELL(A, M, x, sum - done, from + to - (x << 8)) done = sum; from = to; }
+    for (int from = a; x <= y; x++) { int to = x == y ? b : (x + 1) << 7, sum = x == y ? dy : (k * (to - a)) >> 16; if (sum != done) CELL(A, M, x, sum - done, from + to - (x << 8)) done = sum; from = to; }
 }
 static inline FASTMEM void add_edge(raster_work_t *w, const piece_t *p) {
     int c0 = p->c0, c1 = p->c1, r0 = p->r0, r1 = p->r1, sign = 1; if (r0 > r1) { int t = r0; r0 = r1; r1 = t; t = c0; c0 = c1; c1 = t; sign = -1; }
@@ -287,10 +287,9 @@ static inline FASTMEM void add_edge(raster_work_t *w, const piece_t *p) {
     slice(w, b, to, c1, (r1 - (b << 8)) * sign);
 }
 
-// d and s mixed, k of 64 is s: for each channel the floor of d's part and the ceiling of s's, so that equal colours stay equal
-static inline uint32_t part_of(uint32_t s, uint32_t k) { return (((s & 0xf81f) * k + 0x1f83f) >> 6 & 0xf81f) | (((s & 0x7e0) * k + 0x7e0) >> 6 & 0x7e0); }
-static inline uint32_t rest_of(uint32_t d, uint32_t n) { return ((d & 0xf81f) * n >> 6 & 0xf81f) | ((d & 0x7e0) * n >> 6 & 0x7e0); }
-static inline uint16_t mix(uint32_t d, uint32_t s, uint32_t k) { return rest_of(d, 64 - k) + part_of(s, k); }
+// d and s mixed and rounded, k of 64 is s
+static inline uint16_t blend(uint32_t d, uint32_t n, uint32_t rb, uint32_t g) { return (((d & 0xf81f) * n + rb) >> 6 & 0xf81f) | (((d & 0x7e0) * n + g) >> 6 & 0x7e0); }
+static inline uint16_t mix(uint32_t d, uint32_t s, uint32_t k) { return blend(d, 64 - k, (s & 0xf81f) * k + 0x10010, (s & 0x7e0) * k + 0x400); }
 static inline FASTMEM void fill(uint16_t *p, int n, uint16_t c) {
     if (((uintptr_t)p & 2) && n) { *p++ = c; n--; }
     uint32_t v = c * 0x10001u, *q = (uint32_t *)p; for (; n >= 8; n -= 8, q += 4) q[0] = q[1] = q[2] = q[3] = v;
@@ -390,12 +389,12 @@ static inline __attribute__((always_inline)) void paint(raster_work_t *w, const 
             const uint32_t c = color * 0x10001u, m = alpha * 0x10001u; uint32_t *d = (uint32_t *)(p + x); int n = e - x; for (; n >= 8; n -= 8, d += 4) { d[0] = (d[0] & m) ^ c; d[1] = (d[1] & m) ^ c; d[2] = (d[2] & m) ^ c; d[3] = (d[3] & m) ^ c; }
             for (; n >= 2; n -= 2, d++) *d = (*d & m) ^ c;
             if (n) *(uint16_t *)d = (*(uint16_t *)d & alpha) ^ color;
-        } else for (; x < e; x++) { uint32_t d = p[x]; p[x] = rest_of(d, 64 - cov) + part_of((d & alpha) ^ color, cov); }
+        } else for (; x < e; x++) { uint32_t d = p[x]; p[x] = mix(d, (d & alpha) ^ color, cov); }
         return;
     }
     uint32_t a = alpha == 64 ? cov : (cov * alpha + 32) >> 6;
     if (a == 64) { if (e - x == 1) p[x] = color; else fill(p + x, e - x, color); return; }
-    const uint32_t n = 64 - a, c = part_of(color, a); for (uint16_t *d = p + x, *end = p + e; d < end; d++) *d = rest_of(*d, n) + c;
+    const uint32_t n = 64 - a, rb = (color & 0xf81f) * a + 0x10010, g = (color & 0x7e0) * a + 0x400; for (uint16_t *d = p + x, *end = p + e; d < end; d++) *d = blend(*d, n, rb, g);
 }
 static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out, int how) {
     const uint32_t color = k->color, alpha = how == LOGIC ? k->keep : k->alpha;
