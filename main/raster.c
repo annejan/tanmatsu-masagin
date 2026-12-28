@@ -26,17 +26,17 @@
 
 #define FULL 65536                      // the area sum of a pixel that is covered whole
 #define NEAR .125f                      // what is nearer than this is not drawn, as in the original
-enum { BLOCK = 32768, WORDS = (VIEW_W + 2 + 31) / 32, PIECES = 31, MAX_CMDS = 1024 };
+enum { BLOCK = 32768, WORDS = (VIEW_W + 2 + 31) / 32, PIECES = 31, MAX_CMDS = 1024, MASK_W = (VIEW_W + 3) & ~3, SEEN = 12, LIST = 3584 };
 
 typedef struct { uint16_t c0, c1, r0, r1; } piece_t;     // columns in 1/128, rows in 1/256 from the top of the strip; r0 > r1 is an edge that goes up. r0 == r1 starts a command: c0 is its number
 typedef struct chunk { struct chunk *next; uint32_t count; piece_t p[PIECES]; } chunk_t;
-typedef struct { float r[3], c[3], k01, k02, k12, base[4], dr[4], dc[4]; int32_t step[3]; } tri_t;      // a shaded triangle, corners by row: red, blue in 1/2048 of 31, green in 1/65536 of 63, alpha in 1/256 of 64: base + dr * row + dc * column
+typedef struct { float r[3], c[3], k01, k02, k12, base[4], dr[4], dc[4]; int32_t step[3]; bool easy; } tri_t;      // a shaded triangle, corners by row: red, blue in 1/2048 of 31, green in 1/65536 of 63, alpha in 1/256 of 64: base + dr * row + dc * column
 typedef struct tref { struct tref *next; const tri_t *t; } tref_t;
 
 enum { K_FLAT, K_TABLE, K_SHADED };
 typedef struct {
     uint8_t kind, alpha;                // alpha 0 to 64
-    bool clear, mask_write, mask_read, nothing, veiled, logic;       // logic: the blend is (what is there & keep) ^ color, where each channel of the colour is none or full
+    bool clear, mask_write, mask_read, nothing, veiled, logic, large;       // logic: the blend is (what is there & keep) ^ color, where each channel of the colour is none or full
     uint16_t color, keep;
     tref_t **tris;                      // for each strip
     uint16_t *table;                    // red 32, green 64, blue 32: what the pixel below becomes
@@ -50,11 +50,16 @@ struct raster {
     const show_t *show; const uint32_t *loop; const show_point_t *point; const uint16_t *tri; const show_vertex_t *vertex;
     const show_draw_t *draw; int draws; uint16_t bg; part_t part[RASTER_PARTS]; cmd_t cmd[MAX_CMDS];
 };
+// a strip where shaded shapes have others on top: first all runs in a list, then what stays visible, then the pixels
+typedef struct { uint32_t cover[STRIP_ROWS][WORDS], seen[SEEN][STRIP_ROWS][WORDS], list[LIST]; } more_t;
 struct raster_work {
+    more_t *more;
     int32_t acc[STRIP_ROWS][VIEW_W + 2]; uint32_t mark[STRIP_ROWS][WORDS]; uint32_t rows;
-    uint8_t mask[STRIP_ROWS][VIEW_W]; bool masked, touched; int strip;
+    _Alignas(4) uint8_t mask[STRIP_ROWS][MASK_W]; bool masked, flips; uint32_t touched; int strip;
     _Alignas(16) uint16_t shade[STRIP_ROWS][PANEL_W]; uint8_t veil[STRIP_ROWS][VIEW_W];      // colours of a shaded shape, and its alpha where that changes
     uint32_t have[STRIP_ROWS][WORDS];                                        // which of them are there
+    const uint32_t (*see)[WORDS];                       // what is visible of the shape in hand, or NULL
+    int used; bool full;                                // of the list
 };
 
 static inline uint16_t rgb565(const float *c) { return (int)(c[0] * 31 + .5f) << 11 | (int)(c[1] * 63 + .5f) << 5 | (int)(c[2] * 31 + .5f); }
@@ -179,7 +184,7 @@ static void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, con
     }
 }
 
-static const float START[4] = {64, 2048, 64, 128};         // with the dither (0 to 1800, and 57600) the numbers stay inside 16 and 22 bits
+static const float START[4] = {128, 4096, 128, 128};         // with the dither (0 to 1800, and 57600) the numbers stay inside 16 and 22 bits
 static const float SCALE[4] = {31 * 2048 / 255.f, 63 * 65536 / 255.f, 31 * 2048 / 255.f, 64 * 256 / 255.f};
 typedef struct { float C, R, W, z[4]; } sv_t;        // a corner before the division by depth, with its colour
 static sv_t between(const sv_t *a, const sv_t *b, float t) { sv_t o = {a->C + (b->C - a->C) * t, a->R + (b->R - a->R) * t, a->W + (b->W - a->W) * t, {0}}; for (int j = 0; j < 4; j++) o.z[j] = a->z[j] + (b->z[j] - a->z[j]) * t; return o; }
@@ -198,6 +203,7 @@ static bool shade_triangle(part_t *p, cmd_t *k, const sv_t *v, int depth) {
     for (int j = 0; j < 4; j++) {
         const float z0 = v[0].z[j], a = v[1].z[j] - z0, b = v[2].z[j] - z0; n->dr[j] = (a * y2 - b * y1) * det; n->dc[j] = (b * x1 - a * x2) * det; n->base[j] = z0 - n->dr[j] * r[0] - n->dc[j] * c[0] + START[j]; if (j < 3) n->step[j] = n->dc[j] > 5e6f ? 5000000 : n->dc[j] < -5e6f ? -5000000 : (int)(n->dc[j] + (n->dc[j] < 0 ? -.5f : .5f));
     }
+    n->easy = true; for (int j = 0; j < 3; j++) { const float most = j == 1 ? 256 * VEC_STEEP : 4 * VEC_STEEP; if (!(fabsf(n->dr[j]) < most && fabsf(n->dc[j]) < most)) n->easy = false; }
     int o0 = 0, o1 = 1, o2 = 2, x; if (r[o1] < r[o0]) { x = o0; o0 = o1; o1 = x; } if (r[o2] < r[o1]) { x = o1; o1 = o2; o2 = x; } if (r[o1] < r[o0]) { x = o0; o0 = o1; o1 = x; }
     n->r[0] = r[o0]; n->r[1] = r[o1]; n->r[2] = r[o2]; n->c[0] = c[o0]; n->c[1] = c[o1]; n->c[2] = c[o2];
     n->k02 = (n->c[2] - n->c[0]) / (n->r[2] - n->r[0]); n->k01 = n->r[1] > n->r[0] ? (n->c[1] - n->c[0]) / (n->r[1] - n->r[0]) : 0; n->k12 = n->r[2] > n->r[1] ? (n->c[2] - n->c[1]) / (n->r[2] - n->r[1]) : 0;
@@ -236,6 +242,7 @@ void raster_geometry(raster_t *q, int part) {
         float l = 1e30f, r = -1e30f, t = 1e30f, b = -1e30f; bool behind = false;
         for (int j = 0; j < 4; j++) { float C, R, W; project(h, m->box[j & 1 ? 2 : 0], m->box[j & 2 ? 3 : 1], &C, &R, &W); if (W < NEAR) { behind = true; break; } C /= W; R /= W; l = fminf(l, C); r = fmaxf(r, C); t = fminf(t, R); b = fmaxf(b, R); }
         if (!behind && !(l < VIEW_W && r > 0 && t < PANEL_H && b > 0 && (r - l) * (b - t) > .001f)) { k->nothing = true; continue; }
+        k->large = behind || (fminf(r, VIEW_W) - fmaxf(l, 0)) * (fminf(b, PANEL_H) - fmaxf(t, 0)) > VIEW_W * PANEL_H / 6;       // the box around it
         if (isnan(l + r + t + b)) { k->nothing = true; continue; }
         bool both = (d->flags & VERB_ADD) && (d->flags & VERB_SUB), grow = d->flags & VERB_TEXTURE, gouraud = m->vertices >> 31; float c[4]; memcpy(c, d->color, sizeof c);
         if (!gouraud && m->flat != 0xffffffffu) for (int j = 0; j < 4; j++) c[j] *= (m->flat >> (j == 3 ? 24 : 16 - 8 * j) & 255) / 255.f;
@@ -287,7 +294,7 @@ static inline FASTMEM void add_edge(raster_work_t *w, const piece_t *p) {
         }
         int edge = y << 7, first = ((edge - lo) * inv) >> 16; if (first > 256) first = 256;    // the usual case: two cells
         int second = 256 - first, e = first * (lo + edge - (x << 8)), f = second * (hi - edge); int32_t *C = A + x; int c = first * 256 - e, d = e + second * 256 - f; if (sign < 0) { c = -c; d = -d; f = -f; }
-        C[0] += c; C[1] += d; C[2] += f; for (int j = x; j < x + 3; j++) M[j >> 5] |= 1u << (j & 31);
+        C[0] += c; C[1] += d; C[2] += f; { const int l = x & 31; M += x >> 5; M[0] |= 7u << l; if (l > 29) M[1] |= 7u >> (32 - l); M -= x >> 5; }
     }
     slice(w, b, to, c1, (r1 - (b << 8)) * sign);
 }
@@ -305,48 +312,74 @@ static inline int first_bit(uint32_t v) { static const uint8_t T[32] = {0, 1, 28
 
 static const uint8_t DITHER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 
-#define FOUR(a, b, c, d) {a * 60, b * 60, c * 60, d * 60, a * 60, b * 60, c * 60, d * 60, a * 30, b * 30, c * 30, d * 30, a * 30, b * 30, c * 30, d * 30}
+#define FOUR(a, b, c, d) {a * 30, b * 30, c * 30, d * 30, a * 30, b * 30, c * 30, d * 30, a * 15, b * 15, c * 15, d * 15, a * 15, b * 15, c * 15, d * 15}
 // for eight pixels from a multiple of 16 bytes on, which is a column of 1 more than a multiple of 8
 static const int16_t DITHER8[4][16] __attribute__((aligned(16))) = {FOUR(8, 2, 10, 0), FOUR(4, 14, 6, 12), FOUR(11, 1, 9, 3), FOUR(7, 13, 5, 15)};
 
 #define PIXEL(o) { const uint32_t e = rb + (o) * 0x780078u, f = g + (o) * 3840; *p++ = (e >> 16 & 0xf800) | (f >> 11 & 0x7e0) | (e & 0xffff) >> 11; }
 static inline void have(raster_work_t *w, int row, int x, int n) { uint32_t *h = &w->have[row][x >> 5]; const int l = x & 31, e = l + n; if (e <= 32) { *h |= (0xffffffffu >> (32 - n)) << l; return; } *h++ |= 0xffffffffu << l; for (n = e - 32; n >= 32; n -= 32) *h++ = 0xffffffffu; if (n) *h |= 0xffffffffu >> (32 - n); }
-// One row of a shaded triangle: n pixels from column x. at: the colour at column 0 of this row.
-static inline FASTMEM void shade_run(raster_work_t *w, const tri_t *t, const float *at, int row, int panel_row, int x, int n) {
-    static const int32_t TOP[3] = {31 * 2048 + 64, 63 * 65536 + 2048, 31 * 2048 + 64}; const float c = x + .5f; int32_t v[3], d[3];
+// One row of a shaded triangle that is not too steep: n pixels from column x. a, b, c: the colour at column 0 of this row, da, db, dc: a column on.
+// The middles of the pixels are inside the triangle, so the colours are inside the range; anew each 96 pixels, for the rounding.
+static inline __attribute__((always_inline)) void shade_easy(raster_work_t *w, vec_shade_t *k, float a, float b, float c, float da, float db, float dc, int row, int panel_row, int x, int n) {
+    uint16_t *p = w->shade[row] + BORDER + x; const int16_t *D = DITHER8[panel_row & 3]; have(w, row, x, n);
+    do {
+        const int lead = (x + BORDER) & 7, m = n > 96 ? 96 - lead : n; const float at = (float)(x - lead);
+        k->v[0] = (int16_t)((int32_t)(a + da * at) >> 2); k->v[1] = (int16_t)((int32_t)(b + db * at) >> 8); k->v[2] = (int16_t)((int32_t)(c + dc * at) >> 2);
+        vec_shade(p - lead, lead, m, k, D); p += m; x += m; n -= m;
+    } while (n);
+}
+static FASTMEM __attribute__((noinline)) void shade_run(raster_work_t *w, const tri_t *t, const float *at, int row, int panel_row, int x, int n) {
+    static const int32_t TOP[3] = {31 * 2048 + 128, 63 * 65536 + 4096, 31 * 2048 + 128}; const float c = x + .5f; int32_t v[3], d[3]; const uint8_t *D = DITHER[panel_row & 3];
+    uint16_t *p = w->shade[row] + BORDER + x; have(w, row, x, n);
     for (int j = 0; j < 3; j++) { const int32_t a = at[j] + t->dc[j] * c; v[j] = a < 0 ? 0 : a > TOP[j] ? TOP[j] : a; d[j] = t->step[j]; }
-    uint16_t *p = w->shade[row] + BORDER + x; const uint8_t *D = DITHER[panel_row & 3]; have(w, row, x, n);
-    if (n >= 100) {        // a step that is rounded is right enough for fewer
-        // both ends are kept inside the range, what is between them is then inside too
+    if (n > 3) {           // both ends are kept inside the range, what is between them is then inside too
         const float inv = 1.f / (n - 1); for (int j = 0; j < 3; j++) { const int32_t e = at[j] + t->dc[j] * (c + (n - 1)); d[j] = (int)(((e < 0 ? 0 : e > TOP[j] ? TOP[j] : e) - v[j]) * inv); }
     }
     uint32_t rb = (uint32_t)v[0] << 16 | v[2], g = v[1]; const uint32_t drb = ((uint32_t)d[0] << 16) + d[2], dg = d[1];
-    if (n >= 16) {
-        for (; (x + BORDER) & 7; x++, n--) { PIXEL(D[x & 3]) rb += drb; g += dg; }
-        const int m = n >> 3; const vec_shade_t k = {{(int16_t)(rb >> 17), (int16_t)(g >> 7), (int16_t)((rb & 0xffff) >> 1)}, {(int16_t)(d[0] * 4), (int16_t)(d[1] >> 4), (int16_t)(d[2] * 4)}, {2048, 64, 1}};
-        vec_shade(p, m, &k, DITHER8[panel_row & 3]); p += m * 8; x += m * 8; n &= 7; rb += drb * (m * 8); g += dg * (m * 8);
-    }
     for (; n; n--, x++) { PIXEL(D[x & 3]) rb += drb; g += dg; }
 }
 static void veil_run(raster_work_t *w, const tri_t *t, const float *at, int row, int x, int n) {
     const float a = at[3] + t->dc[3] * (x + .5f), b = a + t->dc[3] * (n - 1); const int v = a < 0 ? 0 : a > 16639 ? 16639 : (int)a, e = b < 0 ? 0 : b > 16639 ? 16639 : (int)b, d = n > 1 ? (e - v) / (n - 1) : 0; uint8_t *q = w->veil[row] + x; for (int i = 0; i < n; i++) q[i] = (v + d * i) >> 8;
 }
-// The colours of a shaded shape for one strip. touch: only pixels that a triangle touches without their middle being inside, and that have no colour yet.
-static FASTMEM void shade(raster_work_t *w, const cmd_t *k, int strip, uint32_t rows, bool touch) {
+// The first pixel from x on that is visible, and the end without the hidden words there.
+static inline int visible(const uint32_t *v, int x, int *e) {
+    int i = x >> 5, j = (*e - 1) >> 5; uint32_t m = v[i] & 0xffffffffu << (x & 31); if (i == j) { m &= 0xffffffffu >> (31 - ((*e - 1) & 31)); return m ? (i << 5) + first_bit(m) : *e; }
+    while (!m) { if (++i > j) return *e; m = v[i]; }
+    x = (i << 5) + first_bit(m); if (x >= *e) return *e;
+    if (j > i && !(v[j] << (31 - ((*e - 1) & 31)))) { for (j--; j > i && !v[j]; j--) {} *e = (j + 1) << 5; }
+    return x;
+}
+// The colours of a shaded shape for one strip.
+static FASTMEM void shade(raster_work_t *w, const cmd_t *k, int strip, uint32_t rows) {
     const int top = strip * STRIP_ROWS;
     for (const tref_t *l = k->tris[strip]; l; l = l->next) {
-        const tri_t *t = l->t; int a = touch ? (int)floorf(t->r[0]) : (int)ceilf(t->r[0] - .5f), b = touch ? (int)ceilf(t->r[2]) : (int)ceilf(t->r[2] - .5f); if (a < top) a = top; if (b > top + STRIP_ROWS) b = top + STRIP_ROWS;
+        const tri_t *t = l->t; int a = (int)ceilf(t->r[0] - .5f), b = (int)ceilf(t->r[2] - .5f); if (a < top) a = top; if (b > top + STRIP_ROWS) b = top + STRIP_ROWS;
         if (a >= b) continue;
-        const float k02 = t->k02, k01 = t->k01, k12 = t->k12;
+        const float k02 = t->k02, k01 = t->k01, k12 = t->k12, r0 = t->r[0], r1 = t->r[1], c0 = t->c[0], c1 = t->c[1], d0 = t->dr[0], d1 = t->dr[1], d2 = t->dr[2], e0 = t->dc[0], e1 = t->dc[1], e2 = t->dc[2], b0 = t->base[0] + e0 * .5f, b1 = t->base[1] + e1 * .5f, b2 = t->base[2] + e2 * .5f;
+        const bool easy = t->easy && !k->veiled; vec_shade_t v = {.step = {(int16_t)(t->step[0] * 2), (int16_t)(t->step[1] >> 5), (int16_t)(t->step[2] * 2)}};
         for (int r = a; r < b; r++) {
             if (!(rows >> (r - top) & 1)) continue;
-            float s = r + .5f; if (touch) { if (s < t->r[0]) s = t->r[0]; if (s > t->r[2]) s = t->r[2]; }
-            float lo = t->c[0] + k02 * (s - t->r[0]), hi = s < t->r[1] ? t->c[0] + k01 * (s - t->r[0]) : t->c[1] + k12 * (s - t->r[1]); if (lo > hi) { float x = lo; lo = hi; hi = x; }
-            if (lo >= VIEW_W || hi <= 0) continue;
-            const float at[4] = {t->base[0] + t->dr[0] * s, t->base[1] + t->dr[1] * s, t->base[2] + t->dr[2] * s, t->base[3] + t->dr[3] * s};
-            int x = lo <= 0 ? 0 : (int)(lo + .5f), e = hi >= VIEW_W ? VIEW_W : (int)(hi + .5f);
-            if (!touch) { if (x < e) { shade_run(w, t, at, r - top, r, x, e - x); if (k->veiled) veil_run(w, t, at, r - top, x, e - x); } }
-            else { const uint32_t *h = w->have[r - top]; for (int j = x > 0 ? x - 1 : 0; j <= e && j < VIEW_W; j++) if (!(h[j >> 5] >> (j & 31) & 1)) { shade_run(w, t, at, r - top, r, j, 1); if (k->veiled) veil_run(w, t, at, r - top, j, 1); } }
+            const float s = r + .5f; float lo = c0 + k02 * (s - r0), hi = s < r1 ? c0 + k01 * (s - r0) : c1 + k12 * (s - r1); if (lo > hi) { const float x = lo; lo = hi; hi = x; }
+            int x = (int)(lo + .5f), e = (int)(hi + .5f); if (lo <= 0) x = 0; if (hi >= VIEW_W) e = VIEW_W;
+            if (x >= e || hi <= 0) continue;
+            if (w->see && (x = visible(w->see[r - top], x, &e)) >= e) continue;
+            if (easy) { shade_easy(w, &v, b0 + d0 * s, b1 + d1 * s, b2 + d2 * s, e0, e1, e2, r - top, r, x, e - x); continue; }
+            const float at[4] = {t->base[0] + d0 * s, t->base[1] + d1 * s, t->base[2] + d2 * s, t->base[3] + t->dr[3] * s};
+            shade_run(w, t, at, r - top, r, x, e - x); if (k->veiled) veil_run(w, t, at, r - top, x, e - x);
+        }
+    }
+}
+// In one row: only pixels that a triangle touches without their middle being inside, and that have no colour yet.
+static FASTMEM __attribute__((noinline)) void touch(raster_work_t *w, const cmd_t *k, int strip, int row) {
+    const int r = strip * STRIP_ROWS + row; const uint32_t *h = w->have[row];
+    for (const tref_t *l = k->tris[strip]; l; l = l->next) {
+        const tri_t *t = l->t; if (t->r[0] >= r + 1 || t->r[2] <= r) continue;
+        float s = r + .5f; if (s < t->r[0]) s = t->r[0]; if (s > t->r[2]) s = t->r[2];
+        float lo = t->c[0] + t->k02 * (s - t->r[0]), hi = s < t->r[1] ? t->c[0] + t->k01 * (s - t->r[0]) : t->c[1] + t->k12 * (s - t->r[1]); if (lo > hi) { const float x = lo; lo = hi; hi = x; }
+        if (lo >= VIEW_W || hi <= 0) continue;
+        const int x = lo <= 0 ? 0 : (int)(lo + .5f), e = hi >= VIEW_W ? VIEW_W : (int)(hi + .5f);
+        for (int j = x > 0 ? x - 1 : 0; j <= e && j < VIEW_W; j++) if (!(h[j >> 5] >> (j & 31) & 1)) {
+            const float at[4] = {t->base[0] + t->dr[0] * s, t->base[1] + t->dr[1] * s, t->base[2] + t->dr[2] * s, t->base[3] + t->dr[3] * s}; shade_run(w, t, at, row, r, j, 1); if (k->veiled) veil_run(w, t, at, row, j, 1);
         }
     }
 }
@@ -366,33 +399,49 @@ static inline uint32_t clip(int v, int top) { return v < 0 ? 0 : v > top ? top :
 static FASTMEM __attribute__((noinline)) void gaps(raster_work_t *w, const cmd_t *k, const uint16_t *p, int row, int x, int e) {
     for (int j = x; j < e; j++) {                // mostly whole words of pixels that are there
         uint32_t h = w->have[row][j >> 5] >> (j & 31); if (h == 0xffffffffu >> (j & 31)) { j |= 31; continue; } if (h & 1) continue;
-        int a, b; if (!borrow(w, row, j, &a, &b)) { if (!w->touched) { w->touched = true; shade(w, k, w->strip, 0xffffffffu, true); } if (HAS(row, j)) continue; if (!borrow(w, row, j, &a, &b)) { w->shade[row][BORDER + j] = p[j]; w->veil[row][j] = 0; w->have[row][j >> 5] |= 1u << (j & 31); continue; } }
+        int a, b; if (!borrow(w, row, j, &a, &b)) { if (!(w->touched >> row & 1)) { w->touched |= 1u << row; touch(w, k, w->strip, row); } if (HAS(row, j)) continue; if (!borrow(w, row, j, &a, &b)) { w->shade[row][BORDER + j] = p[j]; w->veil[row][j] = 0; w->have[row][j >> 5] |= 1u << (j & 31); continue; } }
         w->shade[row][BORDER + j] = w->shade[a][BORDER + b]; w->veil[row][j] = w->veil[a][b];
     }
 }
 // Everything that is not plain colour on the picture: masks, blends other than alpha, shaded shapes. cov: 1 to 64.
-static FASTMEM void span(raster_work_t *w, const cmd_t *k, uint16_t *p, int row, int x, int e, uint32_t cov) {
-    if (k->mask_write) { uint8_t *m = w->mask[row]; if (cov == 64) memset(m + x, 64, e - x); else for (; x < e; x++) if (m[x] < cov) m[x] = cov; return; }
-    const uint8_t *m = k->mask_read && w->masked ? w->mask[row] : NULL;
+static FASTMEM void bare(raster_work_t *w, const cmd_t *k, uint16_t *p, int row, int x, int e, uint32_t cov) {
     if (k->kind == K_FLAT) {
-        uint32_t a = (cov * k->alpha + 32) >> 6; if (!a) return;
-        for (; x < e; x++) { uint32_t b = m ? (m[x] * a + 32) >> 6 : a; if (b) p[x] = b == 64 ? k->color : mix(p[x], k->color, b); }
+        const uint32_t a = (cov * k->alpha + 32) >> 6; if (!a) return;
+        if (a == 64) { fill(p + x, e - x, k->color); return; }
+        if (e - x >= 16) { const vec_blend_t v = vec_blend_make(k->color, a); for (; (x + BORDER) & 7; x++) p[x] = mix(p[x], k->color, a); const int n = (e - x) >> 3; vec_blend(p + x, n, &v); x += n * 8; }
+        for (; x < e; x++) p[x] = mix(p[x], k->color, a);
     } else if (k->kind == K_TABLE) {
         const uint16_t *t = k->table;
-        for (; x < e; x++) { uint32_t a = m ? (m[x] * cov + 32) >> 6 : cov, d = p[x]; if (!a) continue; uint32_t s = k->logic ? (d & k->keep) ^ k->color : (uint32_t)(t[d >> 11] | t[32 + (d >> 5 & 63)] | t[96 + (d & 31)]); p[x] = a == 64 ? s : mix(d, s, a); }
+        for (; x < e; x++) { const uint32_t d = p[x], s = k->logic ? (d & k->keep) ^ k->color : (uint32_t)(t[d >> 11] | t[32 + (d >> 5 & 63)] | t[96 + (d & 31)]); p[x] = cov == 64 ? s : mix(d, s, cov); }
     } else {
         const uint16_t *c = w->shade[row] + BORDER; const uint8_t *veil = k->veiled ? w->veil[row] : NULL;
         gaps(w, k, p, row, x, e);
-        uint32_t all = k->mode >= 3 ? cov : (cov * k->alpha + 32) >> 6;
+        const uint32_t all = k->mode >= 3 ? cov : (cov * k->alpha + 32) >> 6;
+        if (!veil && !k->mode && all == 64) { memcpy(p + x, c + x, (size_t)(e - x) * 2); return; }
+        if (!veil && e - x >= 8 && (k->mode < 2 || (k->mode == 4 && all == 64))) {
+#define EACH(ONE, MANY) for (; x < e && (x + BORDER) & 7; x++) ONE; const int n = (e - x) >> 3; if (n > 0) { MANY; x += n * 8; } for (; x < e; x++) ONE; return;
+            if (k->mode == 1) { EACH(p[x] = vec_add1(p[x], c[x], all), const vec_add_t v = vec_add_make(all); vec_add(p + x, c + x, n, &v)) }
+            if (k->mode == 4) { EACH(p[x] = vec_mul1(p[x], c[x]), vec_mul(p + x, c + x, n)) }
+            EACH(p[x] = mix(p[x], c[x], all), const vec_mix_t v = vec_mix_make(all); vec_mix(p + x, c + x, n, &v))
+        }
         for (; x < e; x++) {
-            uint32_t a = veil ? k->mode >= 3 ? cov : (veil[x] * cov + 32) >> 6 : all, d = p[x], s = c[x]; if (m) a = (a * m[x] + 32) >> 6; if (!a) continue;
-            if (k->mode) {
-                int r = s >> 11, g = s >> 5 & 63, b = s & 31, R = d >> 11, G = d >> 5 & 63, B = d & 31;
-                if (k->mode <= 2) { int n = k->mode == 1 ? (int)a : -(int)a; p[x] = clip(R + ((r * n + 32) >> 6), 31) << 11 | clip(G + ((g * n + 32) >> 6), 63) << 5 | clip(B + ((b * n + 32) >> 6), 31); continue; }
-                s = k->mode == 3 ? clip(r - R, 31) << 11 | clip(g - G, 63) << 5 | clip(b - B, 31) : (uint32_t)((r * R + 15) / 31 << 11 | (g * G + 31) / 63 << 5 | (b * B + 15) / 31);
-            }
+            uint32_t a = veil ? k->mode >= 3 ? cov : (veil[x] * cov + 32) >> 6 : all, d = p[x], s = c[x]; if (!a) continue;
+            if (k->mode == 1) { p[x] = vec_add1(d, s, a); continue; }
+            if (k->mode == 2) { p[x] = clip((int)(d >> 11) - (int)(((s >> 11) * a + 32) >> 6), 31) << 11 | clip((int)(d >> 5 & 63) - (int)(((s >> 5 & 63) * a + 32) >> 6), 63) << 5 | clip((int)(d & 31) - (int)(((s & 31) * a + 32) >> 6), 31); continue; }
+            if (k->mode == 3) s = clip((int)(s >> 11) - (int)(d >> 11), 31) << 11 | clip((int)(s >> 5 & 63) - (int)(d >> 5 & 63), 63) << 5 | clip((int)(s & 31) - (int)(d & 31), 31);
+            if (k->mode == 4) s = vec_mul1(d, s);
             p[x] = a == 64 ? s : mix(d, s, a);
         }
+    }
+}
+static FASTMEM void span(raster_work_t *w, const cmd_t *k, uint16_t *p, int row, int x, int e, uint32_t cov) {
+    if (k->mask_write) { uint8_t *m = w->mask[row]; if (cov == 64) memset(m + x, 64, e - x); else for (; x < e; x++) if (m[x] < cov) m[x] = cov; return; }
+    if (!(k->mask_read && w->masked)) { bare(w, k, p, row, x, e, cov); return; }
+    for (const uint8_t *m = w->mask[row]; x < e;) {         // pieces with the same mask: mostly none or all
+        const uint32_t v = m[x]; int y = x + 1; while (y < e && y & 3 && m[y] == v) y++;
+        if (!(y & 3)) { const uint32_t four = v * 0x01010101u; while (y + 4 <= e && *(const uint32_t *)(m + y) == four) y += 4; while (y < e && m[y] == v) y++; }
+        const uint32_t a = (v * cov + 32) >> 6; if (a) bare(w, k, p, row, x, y, a);
+        x = y;
     }
 }
 
@@ -445,45 +494,171 @@ static FASTMEM void rows_logic(raster_work_t *w, const cmd_t *k, uint32_t rows, 
 static FASTMEM void rows_shaded(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, SHADED); }
 static FASTMEM void rows_other(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, OTHER); }
 
+// White shapes that turn each pixel into its opposite: any number of them after each other, in any order, make one.
+// Whole pixels are turned at once, parts of pixels are gathered in the buffer of the shaded shapes.
+static inline bool flips(const raster_work_t *w, const cmd_t *k) { return k->kind == K_TABLE && k->logic && k->keep == 0xffff && k->color == 0xffff && !k->mask_write && !(k->mask_read && w->masked); }
+static FASTMEM void rows_flip(raster_work_t *w, uint32_t rows, uint16_t *out) {
+    for (int r = 0; rows; rows >>= 1, r++) {
+        if (!(rows & 1)) continue;
+        int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = out + r * PANEL_W + BORDER, *f = w->shade[r] + BORDER; int32_t *acc = w->acc[r]; uint32_t *mark = w->mark[r];
+        for (int i = 0; i <= WORDS; i++) {
+            uint32_t m = i < WORDS ? mark[i] : 1; if (!m) continue;
+            if (i < WORDS) mark[i] = 0;
+            for (int x = i < WORDS ? i * 32 : VIEW_W;; m >>= 1, x++) {
+                if (!(m & 1)) { if (!m) break; int z = first_bit(m); m >>= z; x += z; }
+                const int s = i < WORDS ? acc[x] : 0; if (i < WORDS) { if (!s) continue; acc[x] = 0; }
+                const int e = x > VIEW_W ? VIEW_W : x;
+                if (cov && e > from) {
+                    if (cov == 256) { uint16_t *d = p + from; int n = e - from; if (((uintptr_t)d & 2)) { *d = ~*d; d++; n--; } uint32_t *q = (uint32_t *)d; for (; n >= 2; n -= 2, q++) *q = ~*q; if (n) *(uint16_t *)q = ~*(uint16_t *)q; }
+                    else for (int j = from; j < e; j++) { const uint32_t o = f[j]; f[j] = o + cov - (o * cov >> 7); }
+                }
+                from = e; sum += s; cov = ((sum < 0 ? -sum : sum) + 128) >> 8; if (cov > 256) cov = 256;
+            }
+        }
+    }
+}
+static FASTMEM void flush(raster_work_t *w, uint16_t *out) { if (w->flips) for (int r = 0; r < STRIP_ROWS; r++) vec_flip(out + r * PANEL_W, w->shade[r], PANEL_W / 8); w->flips = false; }
+
 static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int strip, uint16_t *out) {
     const cmd_t *k = &q->cmd[cmd];
     uint32_t rows = w->rows; w->rows = 0; if (!rows) return;
-    if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = false; w->strip = strip; shade(w, k, strip, rows, false); }
+    if (flips(w, k)) { if (!w->flips) { memset(w->shade, 0, sizeof w->shade); w->flips = true; } rows_flip(w, rows, out); return; }
+    flush(w, out);
+    if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = 0; w->strip = strip; shade(w, k, strip, rows); }
     const bool masks = k->mask_write || (k->mask_read && w->masked);
     if (k->kind == K_FLAT && !masks) rows_flat(w, k, rows, out); else if (k->kind == K_TABLE && k->logic && !masks) rows_logic(w, k, rows, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) rows_shaded(w, k, rows, out); else rows_other(w, k, rows, out);
 }
 
+// ---- the way by a list ----
+#define RUN(row, x, e, cov) ((uint32_t)(row) << 25 | (uint32_t)(cov) << 18 | (uint32_t)(e) << 9 | (uint32_t)(x))
+static FASTMEM void note(raster_work_t *w) {        // the runs of the shape in hand to the end of the list
+    uint32_t rows = w->rows, *l = w->more->list + w->used, *const end = w->more->list + LIST; w->rows = 0;
+    for (int r = 0; rows; rows >>= 1, r++) {
+        if (!(rows & 1)) continue;
+        int from = 0, sum = 0; uint32_t cov = 0; int32_t *acc = w->acc[r]; uint32_t *mark = w->mark[r];
+        for (int i = 0; i < WORDS; i++) {
+            uint32_t m = mark[i]; if (!m) continue;
+            mark[i] = 0;
+            for (int x = i * 32;; m >>= 1, x++) {
+                if (!(m & 1)) { if (!m) break; int z = first_bit(m); m >>= z; x += z; }
+                const int s = acc[x]; if (!s) continue;
+                acc[x] = 0; const int e = x > VIEW_W ? VIEW_W : x;
+                if (cov && e > from) { if (l < end) *l++ = RUN(r, from, e, cov); else w->full = true; }
+                from = e; sum += s; cov = ((sum < 0 ? -sum : sum) + 512) >> 10; if (cov > 64) cov = 64;
+            }
+        }
+        if (cov && from < VIEW_W) { if (l < end) *l++ = RUN(r, from, VIEW_W, cov); else w->full = true; }
+    }
+    w->used = l - w->more->list;
+}
+static inline __attribute__((always_inline)) void play_of(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out, int how) {
+    const uint32_t color = k->color, alpha = how == LOGIC ? k->keep : k->alpha;
+    for (; l < end; l++) {
+        const int r = *l >> 25, x = *l & 511, e = *l >> 9 & 511; const uint32_t cov = *l >> 18 & 127; uint16_t *p = out + r * PANEL_W + BORDER;
+        if (how != FLAT && how != LOGIC && w->see) {
+            const uint32_t *v = w->see[r]; if (e - x == 1) { if (!(v[x >> 5] >> (x & 31) & 1)) continue; }
+            else {
+                for (int a = x, b; a < e; a = b) {       // each piece that is visible
+                    int i = a >> 5; uint32_t m = v[i] >> (a & 31); if (!m) { b = (i + 1) << 5; continue; }
+                    a += first_bit(m); i = a >> 5; m = ~v[i] >> (a & 31); b = a;
+                    if (m) b += first_bit(m); else { b = (i + 1) << 5; while (b < e && v[b >> 5] == 0xffffffffu) b += 32; if (b < e && v[b >> 5] & 1) b += first_bit(~v[b >> 5]); }
+                    if (a >= e) break;
+                    paint(w, k, p, r, a, b < e ? b : e, cov, how, color, alpha);
+                }
+                continue;
+            }
+        }
+        paint(w, k, p, r, x, e, cov, how, color, alpha);
+    }
+}
+static FASTMEM void play_flat(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_of(w, k, l, end, out, FLAT); }
+static FASTMEM void play_shaded(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_of(w, k, l, end, out, SHADED); }
+static FASTMEM void play_other(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_of(w, k, l, end, out, OTHER); }
+
+static inline bool opaque(const cmd_t *c) { return !c->nothing && !c->mode && !c->mask_write && !c->mask_read && !c->veiled && c->alpha == 64; }
 // The last shape that covers the whole strip and lets nothing through: only pieces down the whole left side.
-static FASTMEM int hidden(const raster_t *q, int strip) {
-    int found = -1;
+// layers: is there a shaded shape after that one with an opaque one after it?
+static FASTMEM int hidden(const raster_t *q, int strip, bool *layers) {
+    int found = -1, shaded = -1, last = -1;
     for (int i = 0; i < RASTER_PARTS; i++) {
         int cmd = -1, sum = 0; bool whole = false;
         for (const chunk_t *k = q->part[i].first[strip]; k; k = k->next)
             for (const piece_t *p = k->p, *e = p + k->count; p < e; p++) {
-                if (p->r0 == p->r1) { if (whole && sum) found = cmd; cmd = p->c0; const cmd_t *c = &q->cmd[cmd]; sum = 0; whole = !c->nothing && !c->mode && !c->mask_write && !c->mask_read && !c->veiled && c->alpha == 64; continue; }
+                if (p->r0 == p->r1) { if (whole && sum) { found = cmd; shaded = -1; } cmd = p->c0; const cmd_t *c = &q->cmd[cmd]; sum = 0; whole = opaque(c); if (whole && c->large) last = cmd; if (shaded < 0 && c->kind == K_SHADED && c->large && !c->nothing) shaded = cmd; continue; }
                 if (p->c0 | p->c1) whole = false; else if (p->r0 == 0 && p->r1 == STRIP_ROWS * 256) sum++; else if (p->r1 == 0 && p->r0 == STRIP_ROWS * 256) sum--; else whole = false;
             }
-        if (whole && sum) found = cmd;
+        if (whole && sum) { found = cmd; shaded = -1; }
     }
-    return found;
+    *layers = shaded >= 0 && last > shaded; return found;
+}
+typedef struct { const raster_t *q; int strip, first; bool black; } walk_t;
+// Is there nothing to do for this shape? Under one that covers the strip, or darkening what is black already.
+static inline bool idle(walk_t *w, int cmd) {
+    const cmd_t *c = &w->q->cmd[cmd]; const bool skip = c->nothing || (cmd < w->first && !c->mask_write) || (w->black && (c->mode == 2 || c->mode == 4));
+    if (!skip && !c->mask_write && (c->kind != K_FLAT || c->color)) w->black = false;
+    return skip;
+}
+// The strip by a list; false: it did not fit, and nothing was drawn.
+static FASTMEM bool layered(walk_t walk, raster_work_t *w, uint16_t *out) {
+    enum { MOST = 96 }; struct { int16_t cmd, from, to, see; } at[MOST]; int n = 0; const raster_t *q = walk.q; w->used = 0; w->full = false; w->see = NULL;
+    for (int i = 0; i < RASTER_PARTS; i++) {
+        int cmd = -1; bool skip = false;
+#define NOTE_IT if (cmd >= 0 && !skip) { const int a = w->used; note(w); if (n == MOST) w->full = true; else { at[n].cmd = cmd; at[n].from = a; at[n].to = w->used; at[n++].see = -1; } }
+        for (const chunk_t *k = q->part[i].first[walk.strip]; k; k = k->next)
+            for (const piece_t *p = k->p, *e = p + k->count; p < e; p++) {
+                if (p->r0 != p->r1) { if (!skip) add_edge(w, p); continue; }
+                NOTE_IT
+                if (w->full) return false;
+                cmd = p->c0; skip = idle(&walk, cmd) && !q->cmd[cmd].clear;
+            }
+        NOTE_IT
+        if (w->full) return false;
+#undef NOTE_IT
+    }
+    memset(w->more->cover, 0, sizeof w->more->cover); int used = 0; bool any = false;
+    for (int i = n; i--;) {
+        const cmd_t *k = &q->cmd[at[i].cmd];
+        if (k->kind == K_SHADED && any && used < SEEN) {         // with a pixel more on both sides, where an edge may ask for a neighbour's colour
+            at[i].see = used; uint32_t *o = w->more->seen[used++][0], all = 0;
+            for (int r = 0; r < STRIP_ROWS; r++) { const uint32_t *c = w->more->cover[r]; for (int j = 0; j < WORDS; j++) { const uint32_t v = ~c[j]; all |= *o++ = v | v << 1 | v >> 1 | (j ? ~c[j - 1] >> 31 : 0) | (j < WORDS - 1 ? ~c[j + 1] << 31 : 0); } }
+            if (!all) at[i].to = at[i].from;
+        }
+        if (opaque(k)) for (int j = at[i].from; j < at[i].to; j++) {
+            const uint32_t l = w->more->list[j]; if ((l >> 18 & 127) != 64) continue;
+            any = true; const int x = l & 511, z = (l >> 9 & 511) - x; uint32_t *h = &w->more->cover[l >> 25][x >> 5]; const int b = x & 31, e = b + z; if (e <= 32) { *h |= (0xffffffffu >> (32 - z)) << b; continue; }
+            *h++ |= 0xffffffffu << b; int m = e - 32; for (; m >= 32; m -= 32) *h++ = 0xffffffffu; if (m) *h |= 0xffffffffu >> (32 - m);
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        const cmd_t *k = &q->cmd[at[i].cmd]; if (k->clear) { memset(w->mask, 0, sizeof w->mask); w->masked = true; }
+        if (at[i].from == at[i].to || k->nothing) continue;
+        const uint32_t *l = w->more->list + at[i].from, *end = w->more->list + at[i].to;
+        if (k->kind == K_SHADED) {
+            uint32_t rows = 0; for (const uint32_t *j = l; j < end; j++) rows |= 1u << (*j >> 25);
+            w->see = at[i].see < 0 ? NULL : (const uint32_t (*)[WORDS])w->more->seen[at[i].see]; memset(w->have, 0, sizeof w->have); w->touched = 0; w->strip = walk.strip; shade(w, k, walk.strip, rows);
+        }
+        const bool masks = k->mask_write || (k->mask_read && w->masked);
+        if (k->kind == K_FLAT && !masks) play_flat(w, k, l, end, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) play_shaded(w, k, l, end, out); else play_other(w, k, l, end, out);
+        w->see = NULL;
+    }
+    return true;
 }
 FASTMEM void raster_strip(raster_t *q, raster_work_t *w, int strip, uint16_t *out) {
     for (int r = 0; r < STRIP_ROWS; r++) { uint16_t *p = out + r * PANEL_W; fill(p, BORDER, 0); fill(p + BORDER, VIEW_W, q->bg); fill(p + BORDER + VIEW_W, BORDER, 0); }
-    w->masked = false; bool black = !q->bg;
-    const int first = hidden(q, strip);
+    w->masked = false; bool layers; walk_t walk = {.q = q, .strip = strip, .black = !q->bg}; walk.first = hidden(q, strip, &layers);
+    if (layers && layered(walk, w, out)) return;
     for (int i = 0; i < RASTER_PARTS; i++) {
         int cmd = -1; bool skip = false;
         for (const chunk_t *k = q->part[i].first[strip]; k; k = k->next)
             for (const piece_t *p = k->p, *e = p + k->count; p < e; p++) {
                 if (p->r0 != p->r1) { if (!skip) add_edge(w, p); continue; }
                 if (cmd >= 0 && !skip) resolve(q, w, cmd, strip, out);
-                cmd = p->c0; const cmd_t *c = &q->cmd[cmd];
-                if (c->clear) { memset(w->mask, 0, sizeof w->mask); w->masked = true; }
-                // what comes under a shape that covers the strip, and darkening what is black already
-                skip = c->nothing || (cmd < first && !c->mask_write) || (black && (c->mode == 2 || c->mode == 4)); if (!skip && !c->mask_write && (c->kind != K_FLAT || c->color)) black = false;
+                cmd = p->c0; if (q->cmd[cmd].clear) { flush(w, out); memset(w->mask, 0, sizeof w->mask); w->masked = true; }
+                skip = idle(&walk, cmd);
             }
         if (cmd >= 0 && !skip) resolve(q, w, cmd, strip, out);
     }
+    flush(w, out);
 }
 
 // ------------------------------------------------------------------ frame
@@ -498,7 +673,8 @@ void raster_begin(raster_t *q, const show_draw_t *d, int n, uint32_t bg) {
 }
 
 uint32_t raster_work_size(void) { return sizeof(raster_work_t); }
-void raster_work_init(raster_work_t *w) { memset(w, 0, sizeof *w); }
+uint32_t raster_more_size(void) { return sizeof(more_t); }
+void raster_work_init(raster_work_t *w, void *more) { memset(w, 0, sizeof *w); w->more = more; }
 raster_stats_t raster_stats(const raster_t *q) {
     raster_stats_t s = {0}; for (int i = 0; i < RASTER_PARTS; i++) { const raster_stats_t *p = &q->part[i].st; s.edges += p->edges; s.pieces += p->pieces; s.dropped += p->dropped; s.triangles += p->triangles; s.vertices += p->vertices; s.meshes += p->meshes; } return s;
 }

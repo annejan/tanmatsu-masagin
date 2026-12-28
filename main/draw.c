@@ -28,7 +28,8 @@ bool draw_init(void) {
     owner = xTaskGetCurrentTaskHandle();
     for (int i = 0; i < 2; i++) {
         worker_t *w = &worker[i]; w->work = fast(raster_work_size()); w->strip[0] = fast(STRIP * 2); w->strip[1] = fast(STRIP * 2); w->idle = xSemaphoreCreateCounting(2, 2); if (!w->work || !w->strip[0] || !w->strip[1] || !w->idle) return false;
-        raster_work_init(w->work); async_memcpy_config_t c = ASYNC_MEMCPY_DEFAULT_CONFIG(); c.backlog = 2; c.dma_burst_size = 128;
+        void *more = fast(raster_more_size()); if (!more) return false;
+        raster_work_init(w->work, more); async_memcpy_config_t c = ASYNC_MEMCPY_DEFAULT_CONFIG(); c.backlog = 2; c.dma_burst_size = 128;
         const esp_err_t r = esp_async_memcpy_install_gdma_axi(&c, &w->dma); if (r != ESP_OK) { w->dma = NULL; ESP_LOGE(TAG, "No DMA copy: %s", esp_err_to_name(r)); }
     }
     return xTaskCreatePinnedToCore(helper_task, "helper", 6144, NULL, 5, &helper, 1) == pdPASS;

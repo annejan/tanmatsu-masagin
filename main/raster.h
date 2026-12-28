@@ -18,7 +18,8 @@ typedef struct { uint32_t edges, pieces, dropped, triangles, vertices, meshes; }
 raster_t *raster_open(const show_t *, uint32_t pool_bytes);     // the pool holds the edges of one picture
 void raster_close(raster_t *);
 uint32_t raster_work_size(void);
-void raster_work_init(raster_work_t *);
+uint32_t raster_more_size(void);                       // a second piece for each core, so that neither is too large for the memory in the chip
+void raster_work_init(raster_work_t *, void *more);
 void raster_begin(raster_t *, const show_draw_t *, int count, uint32_t background);
 void raster_geometry(raster_t *, int part);
 void raster_strip(raster_t *, raster_work_t *, int strip, uint16_t *out);
