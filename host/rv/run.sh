@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.." || exit 1; o=$PWD/work/rv; mkdir -p "$o"; sim=~/Proje
 bin=$(ls -d ~/.espressif/tools/riscv32-esp-elf/esp-15*/riscv32-esp-elf/bin | tail -1)/riscv32-esp-elf-
 # the instruction fclass.s is missing there
 [ "$o/rvsim" -nt $sim ] || { sed 's|^        case 0x70:|        case 0x70: if (rm == 1) { uint32_t v = f[r1].u, e = v >> 23 \& 255, m = v \& 0x7fffff, n = v >> 31; x[rd ? rd : 32] = e == 255 ? (m ? (m >> 22 ? 512 : 256) : n ? 1 : 128) : e ? (n ? 2 : 64) : m ? (n ? 4 : 32) : n ? 8 : 16; return; }|' $sim > "$o/rvsim.c"; gcc -w -O2 -fno-strict-aliasing -o "$o/rvsim" "$o/rvsim.c" -lm; } || exit 1
-rm -f "$o/bench.elf"; "${bin}gcc" -march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_xesploop_xespv2p1 -mabi=ilp32f -std=gnu2x -g ${OPT:--O2} -Wall -Wdouble-promotion -fno-math-errno -ffunction-sections -nostartfiles $DEFS \
+rm -f "$o/bench.elf"; "${bin}gcc" -march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_xesploop_xespv2p1 -mabi=ilp32f -std=gnu2x -g ${OPT:--O3} -Wall -Wdouble-promotion -fno-math-errno -ffunction-sections -nostartfiles $DEFS \
     -Wl,-Ttext-segment=0x10000000 -Wl,--gc-sections -Wl,-e,_start --specs=nosys.specs host/rv/bench.c main/show.c main/raster.c -lm -o "$o/bench.elf" 2>&1 | grep -v "warning: _\|note: \|_r$\|nosys\|LOAD segment" 
 "${bin}objdump" -d "$o/bench.elf" | grep "esp\." > "$o/pie.txt"
 python3 -I - "${DATA:-work/masagin.dat}" "$o/in.bin" "$@" <<'P'

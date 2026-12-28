@@ -6,7 +6,7 @@ idf_component_register(
 	INCLUDE_DIRS "."
 )
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-misleading-indentation -Wno-parentheses)
-set_source_files_properties("show.c" "raster.c" "draw.c" PROPERTIES COMPILE_OPTIONS "-O2;-fno-math-errno")
+set_source_files_properties("show.c" "raster.c" "draw.c" PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno")
 set_source_files_properties("stb_vorbis.c" PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-w" COMPILE_DEFINITIONS "STB_VORBIS_NO_STDIO;STB_VORBIS_NO_PUSHDATA_API")
 set_source_files_properties("sound.c" PROPERTIES COMPILE_DEFINITIONS "STB_VORBIS_NO_STDIO;STB_VORBIS_NO_PUSHDATA_API")
 if(TEST)

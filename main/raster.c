@@ -265,7 +265,7 @@ void raster_geometry(raster_t *q, int part) {
 // ------------------------------------------------------------------ strips
 
 // The area that an edge leaves in one cell: dy rows (256 is a whole one), mean (0 to 256): how far to the right inside the cell the edge is.
-#define CELL(A, M, x, dy, mean) { int X = (x), D = (dy), E = D * (mean); (A)[X] += D * 256 - E; (A)[X + 1] += E; (M)[X >> 5] |= 1u << (X & 31); X++; (M)[X >> 5] |= 1u << (X & 31); }
+#define CELL(A, M, x, dy, mean) { int X = (x), D = (dy), E = D * (mean); (A)[X] += D * 256 - E; (A)[X + 1] += E; uint32_t *Q = (M) + (X >> 5); X &= 31; Q[0] |= 3u << X; if (X == 31) Q[1] |= 1; }
 static FASTMEM __attribute__((noinline)) void slice(raster_work_t *w, int row, int a, int b, int dy) {        // columns in 1/128, inside one row
     int32_t *A = w->acc[row]; uint32_t *M = w->mark[row]; int x = a >> 7, y = b >> 7; if (x == y) { CELL(A, M, x, dy, a + b - (x << 8)) return; }
     if (a > b) { int t = a; a = b; b = t; x = a >> 7; y = b >> 7; }
@@ -397,11 +397,14 @@ static inline bool borrow(raster_work_t *w, int r, int x, int *row, int *col) {
 static inline uint32_t clip(int v, int top) { return v < 0 ? 0 : v > top ? top : v; }
 
 // Pixels of a shaded shape without a colour yet, in a run.
-static FASTMEM __attribute__((noinline)) void gaps(raster_work_t *w, const cmd_t *k, const uint16_t *p, int row, int x, int e) {
-    for (int j = x; j < e; j++) {                // mostly whole words of pixels that are there
-        uint32_t h = w->have[row][j >> 5] >> (j & 31); if (h == 0xffffffffu >> (j & 31)) { j |= 31; continue; } if (h & 1) continue;
-        int a, b; if (!borrow(w, row, j, &a, &b)) { if (!(w->touched >> row & 1)) { w->touched |= 1u << row; touch(w, k, w->strip, row); } if (HAS(row, j)) continue; if (!borrow(w, row, j, &a, &b)) { w->shade[row][BORDER + j] = p[j]; w->veil[row][j] = 0; w->have[row][j >> 5] |= 1u << (j & 31); continue; } }
-        w->shade[row][BORDER + j] = w->shade[a][BORDER + b]; w->veil[row][j] = w->veil[a][b];
+static FASTMEM __attribute__((noinline)) void gap(raster_work_t *w, const cmd_t *k, const uint16_t *p, int row, int j) {
+    int a, b; if (!borrow(w, row, j, &a, &b)) { if (!(w->touched >> row & 1)) { w->touched |= 1u << row; touch(w, k, w->strip, row); } if (HAS(row, j)) return; if (!borrow(w, row, j, &a, &b)) { w->shade[row][BORDER + j] = p[j]; w->veil[row][j] = 0; w->have[row][j >> 5] |= 1u << (j & 31); return; } }
+    w->shade[row][BORDER + j] = w->shade[a][BORDER + b]; w->veil[row][j] = w->veil[a][b];
+}
+static inline FASTMEM void gaps(raster_work_t *w, const cmd_t *k, const uint16_t *p, int row, int x, int e) {
+    for (int i = x >> 5, last = (e - 1) >> 5; i <= last; i++) {
+        uint32_t m = ~w->have[row][i]; if (i == x >> 5) m &= 0xffffffffu << (x & 31); if (i == last) m &= 0xffffffffu >> (31 - ((e - 1) & 31));
+        while (m) { const int z = first_bit(m); m &= m - 1; gap(w, k, p, row, i * 32 + z); }
     }
 }
 // Everything that is not plain colour on the picture: masks, blends other than alpha, shaded shapes. cov: 1 to 64.
@@ -446,7 +449,8 @@ static FASTMEM void span(raster_work_t *w, const cmd_t *k, uint16_t *p, int row,
     }
 }
 
-enum { FLAT, LOGIC, SHADED, OTHER, CLEAN };
+#define RUN(row, x, e, cov) ((uint32_t)(row) << 25 | (uint32_t)(cov) << 18 | (uint32_t)(e) << 9 | (uint32_t)(x))
+enum { FLAT, LOGIC, SHADED, OTHER, CLEAN, FLIP, LIST_IT };
 static inline __attribute__((always_inline)) void paint(raster_work_t *w, const cmd_t *k, uint16_t *p, int r, int x, int e, uint32_t cov, int how, uint32_t color, uint32_t alpha) {
     if (how == OTHER) { span(w, k, p, r, x, e, cov); return; }
     if (how == SHADED) {
@@ -455,6 +459,11 @@ static inline __attribute__((always_inline)) void paint(raster_work_t *w, const 
         gaps(w, k, p, r, x, e); if (a == 64) { memcpy(p + x, c + x, (size_t)(e - x) * 2); return; }
         if (e - x >= 16) { const vec_mix_t v = vec_mix_make(a); for (; (x + BORDER) & 7; x++) p[x] = mix(p[x], c[x], a); const int m = (e - x) >> 3; vec_mix(p + x, c + x, m, &v); x += m * 8; }
         for (; x < e; x++) p[x] = mix(p[x], c[x], a);
+        return;
+    }
+    if (how == FLIP) {
+        if (cov == 256) { uint16_t *d = p + x; int n = e - x; if (((uintptr_t)d & 2)) { *d = ~*d; d++; n--; } uint32_t *q = (uint32_t *)d; for (; n >= 2; n -= 2, q++) *q = ~*q; if (n) *(uint16_t *)q = ~*(uint16_t *)q; }
+        else { uint16_t *f = w->shade[r] + BORDER; for (; x < e; x++) { const uint32_t o = f[x]; f[x] = o + cov - (o * cov >> 7); } }
         return;
     }
     if (how == CLEAN) {          // a full channel added where that channel is still empty
@@ -475,24 +484,43 @@ static inline __attribute__((always_inline)) void paint(raster_work_t *w, const 
     if (e - x >= 32) { const vec_blend_t v = vec_blend_make(color, a); for (; (x + BORDER) & 7; x++) p[x] = mix(p[x], color, a); const int m = (e - x) >> 3; vec_blend(p + x, m, &v); x += m * 8; }
     const uint32_t n = 64 - a, rb = (color & 0xf81f) * a + 0x10010, g = (color & 0x7e0) * a + 0x400; for (uint16_t *d = p + x, *end = p + e; d < end; d++) *d = blend(*d, n, rb, g);
 }
+// One pixel; cov may be 0.
+static inline __attribute__((always_inline)) void dot(raster_work_t *w, const cmd_t *k, uint16_t *p, int r, int x, uint32_t cov, int how, uint32_t color, uint32_t alpha) {
+    if (how == CLEAN) { p[x] |= w->part[cov]; return; }
+    if (how == FLIP) { uint16_t *f = w->shade[r] + BORDER; const uint32_t o = f[x]; f[x] = o + cov - (o * cov >> 7); return; }
+    if (!cov) return;
+    if (how == FLAT) { const uint32_t a = alpha == 64 ? cov : (cov * alpha + 32) >> 6; p[x] = mix(p[x], color, a); return; }
+    if (how == LOGIC) { const uint32_t d = p[x]; p[x] = mix(d, (d & alpha) ^ color, cov); return; }
+    paint(w, k, p, r, x, x + 1, cov, how, color, alpha);
+}
+// The runs of the shape in hand. LIST_IT: to the end of the list, not to the picture.
 static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out, int how) {
-    const uint32_t color = k->color, alpha = how == LOGIC ? k->keep : k->alpha;
+    const uint32_t color = how == LIST_IT ? 0 : k->color, alpha = how == LIST_IT ? 0 : how == LOGIC ? k->keep : k->alpha; enum { TAIL = VIEW_W & 31 };
+    uint32_t *l = how == LIST_IT ? w->more->list + w->used : NULL, *const end = how == LIST_IT ? w->more->list + LIST : NULL;
+#define PUT(x, e) { if (how == LIST_IT) { if (l < end) *l++ = RUN(r, x, e, cov); else w->full = true; } else paint(w, k, p, r, x, e, cov, how, color, alpha); }
+#define COVER (how == FLIP ? (((uint32_t)(sum < 0 ? -sum : sum) + 128) >> 8) : (((uint32_t)(sum < 0 ? -sum : sum) + 512) >> 10))
     for (int r = 0; rows; rows >>= 1, r++) {
         if (!(rows & 1)) continue;
-        int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = out + r * PANEL_W + BORDER; int32_t *acc = w->acc[r]; uint32_t *mark = w->mark[r];
+        int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = how == LIST_IT ? NULL : out + r * PANEL_W + BORDER; int32_t *acc = w->acc[r]; uint32_t *mark = w->mark[r];
         for (int i = 0; i < WORDS; i++) {
             uint32_t m = mark[i]; if (!m) continue;
-            mark[i] = 0;
-            for (int x = i * 32;; m >>= 1, x++) {
-                if (!(m & 1)) { if (!m) break; int z = first_bit(m); m >>= z; x += z; }
-                const int s = acc[x]; if (!s) continue;
-                acc[x] = 0; const int e = x > VIEW_W ? VIEW_W : x;
-                if (cov && e > from) paint(w, k, p, r, from, e, cov, how, color, alpha);
-                from = e; sum += s; cov = ((sum < 0 ? -sum : sum) + 512) >> 10; if (cov > 64) cov = 64;
+            mark[i] = 0; int x = i * 32; if (i == WORDS - 1) { acc[VIEW_W] = acc[VIEW_W + 1] = 0; m &= (1u << TAIL) - 1; }     // two cells more than there are pixels
+            while (m) {
+                if (!(m & 1)) { const int z = first_bit(m); m >>= z; x += z; }
+                if (cov && x > from) PUT(from, x)
+                for (int32_t *c = acc + x;; c++) {          // cells side by side: a pixel each
+                    const int s = *c; *c = 0; sum += s; cov = COVER; if (cov > (how == FLIP ? 256 : 64)) cov = how == FLIP ? 256 : 64;
+                    m >>= 1; x++; if (!(m & 1)) break;
+                    if (how == LIST_IT) { if (cov) PUT(x - 1, x) } else dot(w, k, p, r, x - 1, cov, how, color, alpha);
+                }
+                from = x - 1;
             }
         }
-        if (cov && from < VIEW_W) paint(w, k, p, r, from, VIEW_W, cov, how, color, alpha);
+        if (cov && from < VIEW_W) PUT(from, VIEW_W)
     }
+#undef PUT
+#undef COVER
+    if (how == LIST_IT) w->used = l - w->more->list;
 }
 static FASTMEM void rows_flat(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLAT); }
 static FASTMEM void rows_clean(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { for (int i = 0; i <= 64; i++) w->part[i] = mix(0, k->color, i); rows_of(w, k, rows, out, CLEAN); }
@@ -503,32 +531,13 @@ static FASTMEM void rows_other(raster_work_t *w, const cmd_t *k, uint32_t rows, 
 // White shapes that turn each pixel into its opposite: any number of them after each other, in any order, make one.
 // Whole pixels are turned at once, parts of pixels are gathered in the buffer of the shaded shapes.
 static inline bool flips(const raster_work_t *w, const cmd_t *k) { return k->kind == K_TABLE && k->logic && k->keep == 0xffff && k->color == 0xffff && !k->mask_write && !(k->mask_read && w->masked); }
-static FASTMEM void rows_flip(raster_work_t *w, uint32_t rows, uint16_t *out) {
-    for (int r = 0; rows; rows >>= 1, r++) {
-        if (!(rows & 1)) continue;
-        int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = out + r * PANEL_W + BORDER, *f = w->shade[r] + BORDER; int32_t *acc = w->acc[r]; uint32_t *mark = w->mark[r];
-        for (int i = 0; i <= WORDS; i++) {
-            uint32_t m = i < WORDS ? mark[i] : 1; if (!m) continue;
-            if (i < WORDS) mark[i] = 0;
-            for (int x = i < WORDS ? i * 32 : VIEW_W;; m >>= 1, x++) {
-                if (!(m & 1)) { if (!m) break; int z = first_bit(m); m >>= z; x += z; }
-                const int s = i < WORDS ? acc[x] : 0; if (i < WORDS) { if (!s) continue; acc[x] = 0; }
-                const int e = x > VIEW_W ? VIEW_W : x;
-                if (cov && e > from) {
-                    if (cov == 256) { uint16_t *d = p + from; int n = e - from; if (((uintptr_t)d & 2)) { *d = ~*d; d++; n--; } uint32_t *q = (uint32_t *)d; for (; n >= 2; n -= 2, q++) *q = ~*q; if (n) *(uint16_t *)q = ~*(uint16_t *)q; }
-                    else for (int j = from; j < e; j++) { const uint32_t o = f[j]; f[j] = o + cov - (o * cov >> 7); }
-                }
-                from = e; sum += s; cov = ((sum < 0 ? -sum : sum) + 128) >> 8; if (cov > 256) cov = 256;
-            }
-        }
-    }
-}
+static FASTMEM void rows_flip(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLIP); }
 static FASTMEM void flush(raster_work_t *w, uint16_t *out) { if (w->flips) for (int r = 0; r < STRIP_ROWS; r++) vec_flip(out + r * PANEL_W, w->shade[r], PANEL_W / 8); w->flips = false; }
 
 static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int strip, uint16_t *out) {
     const cmd_t *k = &q->cmd[cmd];
     uint32_t rows = w->rows; w->rows = 0; if (!rows) return;
-    if (flips(w, k)) { if (!w->flips) { memset(w->shade, 0, sizeof w->shade); w->flips = true; } w->filled = 0xffff; rows_flip(w, rows, out); return; }
+    if (flips(w, k)) { if (!w->flips) { memset(w->shade, 0, sizeof w->shade); w->flips = true; } w->filled = 0xffff; rows_flip(w, k, rows, out); return; }
     flush(w, out);
     if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = 0; w->strip = strip; shade(w, k, strip, rows); }
     const bool masks = k->mask_write || (k->mask_read && w->masked), clean = k->kind == K_TABLE && k->logic && k->mode == 1 && !masks && !(w->filled & k->color);
@@ -537,27 +546,7 @@ static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int st
 }
 
 // ---- the way by a list ----
-#define RUN(row, x, e, cov) ((uint32_t)(row) << 25 | (uint32_t)(cov) << 18 | (uint32_t)(e) << 9 | (uint32_t)(x))
-static FASTMEM void note(raster_work_t *w) {        // the runs of the shape in hand to the end of the list
-    uint32_t rows = w->rows, *l = w->more->list + w->used, *const end = w->more->list + LIST; w->rows = 0;
-    for (int r = 0; rows; rows >>= 1, r++) {
-        if (!(rows & 1)) continue;
-        int from = 0, sum = 0; uint32_t cov = 0; int32_t *acc = w->acc[r]; uint32_t *mark = w->mark[r];
-        for (int i = 0; i < WORDS; i++) {
-            uint32_t m = mark[i]; if (!m) continue;
-            mark[i] = 0;
-            for (int x = i * 32;; m >>= 1, x++) {
-                if (!(m & 1)) { if (!m) break; int z = first_bit(m); m >>= z; x += z; }
-                const int s = acc[x]; if (!s) continue;
-                acc[x] = 0; const int e = x > VIEW_W ? VIEW_W : x;
-                if (cov && e > from) { if (l < end) *l++ = RUN(r, from, e, cov); else w->full = true; }
-                from = e; sum += s; cov = ((sum < 0 ? -sum : sum) + 512) >> 10; if (cov > 64) cov = 64;
-            }
-        }
-        if (cov && from < VIEW_W) { if (l < end) *l++ = RUN(r, from, VIEW_W, cov); else w->full = true; }
-    }
-    w->used = l - w->more->list;
-}
+static FASTMEM void note(raster_work_t *w) { const uint32_t rows = w->rows; w->rows = 0; rows_of(w, NULL, rows, NULL, LIST_IT); }        // the runs of the shape in hand to the end of the list
 static inline __attribute__((always_inline)) void play_of(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out, int how) {
     const uint32_t color = k->color, alpha = how == LOGIC ? k->keep : k->alpha;
     for (; l < end; l++) {
