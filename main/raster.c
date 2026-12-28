@@ -356,7 +356,13 @@ static inline void have(raster_work_t *w, int row, int x, int n) { uint32_t *h =
 // One row of a shaded triangle that is not too steep: n pixels from column x. a, b, c: the colour at column 0 of this row, da, db, dc: a column on.
 // The middles of the pixels are inside the triangle, so the colours are inside the range; anew each 96 pixels, for the rounding.
 static inline __attribute__((always_inline)) void shade_easy(raster_work_t *w, vec_shade_t *k, float a, float b, float c, float da, float db, float dc, int row, int panel_row, int x, int n) {
-    uint16_t *p = w->shade[row] + BORDER + x; const int16_t *D = DITHER8[panel_row & 3]; have(w, row, x, n);
+    uint16_t *p = w->shade[row] + BORDER + x; have(w, row, x, n);
+    if (n < 6) {
+        const float at = (float)x; int32_t r = (int32_t)(a + da * at), g = (int32_t)(b + db * at), l = (int32_t)(c + dc * at); const int32_t dr = k->step[0] >> 1, dg = k->step[1] * 32, dl = k->step[2] >> 1; const uint8_t *D = DITHER[panel_row & 3];
+        for (; n; n--, x++) { const int o = D[x & 3]; *p++ = (uint16_t)(((r + o * 120) & 0xf800) | (uint32_t)(g + o * 3840) >> 16 << 5 | (l + o * 120) >> 11); r += dr; g += dg; l += dl; }
+        return;
+    }
+    const int16_t *D = DITHER8[panel_row & 3];
     do {
         const int lead = (x + BORDER) & 7, m = n > 96 ? 96 - lead : n; const float at = (float)(x - lead);
         k->v[0] = (int16_t)((int32_t)(a + da * at) >> 2); k->v[1] = (int16_t)((int32_t)(b + db * at) >> 8); k->v[2] = (int16_t)((int32_t)(c + dc * at) >> 2);
@@ -392,11 +398,13 @@ static FASTMEM void shade(raster_work_t *w, const cmd_t *k, int strip, uint32_t 
         if (a >= b) continue;
         const float k02 = t->k02, k01 = t->k01, k12 = t->k12, r0 = t->r[0], r1 = t->r[1], c0 = t->c[0], c1 = t->c[1], d0 = t->dr[0], d1 = t->dr[1], d2 = t->dr[2], e0 = t->dc[0], e1 = t->dc[1], e2 = t->dc[2], b0 = t->base[0] + e0 * .5f, b1 = t->base[1] + e1 * .5f, b2 = t->base[2] + e2 * .5f;
         const bool easy = t->easy && !k->veiled; vec_shade_t v = {.step = {(int16_t)(t->step[0] * 2), (int16_t)(t->step[1] >> 5), (int16_t)(t->step[2] * 2)}};
-        for (int r = a; r < b; r++) {
-            if (!(rows >> (r - top) & 1)) continue;
-            const float s = r + .5f; float lo = c0 + k02 * (s - r0), hi = s < r1 ? c0 + k01 * (s - r0) : c1 + k12 * (s - r1); if (lo > hi) { const float x = lo; lo = hi; hi = x; }
-            int x = (int)(lo + .5f), e = (int)(hi + .5f); if (lo <= 0) x = 0; if (hi >= VIEW_W) e = VIEW_W;
-            if (x >= e || hi <= 0) continue;
+        // the long side is on one hand for all rows; the other side has its corner at r1
+        const bool right = c1 < c0 + k02 * (r1 - r0); const float n0 = c0 - k02 * r0, n1 = c0 - k01 * r0, n2 = c1 - k12 * r1;
+        for (uint32_t left = rows >> (a - top) & ((2u << (b - 1 - a)) - 1), r = (uint32_t)a; left; left >>= 1, r++) {
+            if (!(left & 1)) continue;
+            const float s = (float)(int)r + .5f, far = n0 + k02 * s, turn = s < r1 ? n1 + k01 * s : n2 + k12 * s, lo = right ? turn : far, hi = right ? far : turn;
+            int x = lo <= 0 ? 0 : (int)(lo + .5f), e = hi >= VIEW_W ? VIEW_W : (int)(hi + .5f);
+            if (x >= e) continue;
             if (w->see && (x = visible(w->see[r - top], x, &e)) >= e) continue;
             if (easy) { shade_easy(w, &v, b0 + d0 * s, b1 + d1 * s, b2 + d2 * s, e0, e1, e2, r - top, r, x, e - x); continue; }
             const float at[4] = {t->base[0] + d0 * s, t->base[1] + d1 * s, t->base[2] + d2 * s, t->base[3] + t->dr[3] * s};
