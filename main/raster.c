@@ -55,7 +55,8 @@ typedef struct { uint32_t cover[STRIP_ROWS][WORDS], seen[SEEN][STRIP_ROWS][WORDS
 struct raster_work {
     more_t *more;
     int32_t acc[STRIP_ROWS][VIEW_W + 2]; uint32_t mark[STRIP_ROWS][WORDS]; uint32_t rows; int left, right;      // the rows and the columns (in 1/128) that the shape in hand touched
-    _Alignas(4) uint8_t mask[STRIP_ROWS][MASK_W]; bool masked, flips; uint32_t touched; int strip;
+    _Alignas(4) uint8_t mask[STRIP_ROWS][MASK_W]; bool masked; uint32_t flips, touched;      // flips: the rows with pixels to turn at the next flush
+    int strip;
     _Alignas(16) uint16_t shade[STRIP_ROWS][PANEL_W]; uint8_t veil[STRIP_ROWS][VIEW_W];      // colours of a shaded shape, and its alpha where that changes
     uint32_t have[STRIP_ROWS][WORDS];                                        // which of them are there
     uint16_t filled, part[129];                          // the channels that something was painted in; a full channel by coverage
@@ -329,6 +330,7 @@ static inline FASTMEM void add_edge(raster_work_t *w, const piece_t *p) {
 static inline uint16_t blend(uint32_t d, uint32_t n, uint32_t rb, uint32_t g) { return (((d & 0xf81f) * n + rb) >> 6 & 0xf81f) | (((d & 0x7e0) * n + g) >> 6 & 0x7e0); }
 static inline uint16_t mix(uint32_t d, uint32_t s, uint32_t k) { return blend(d, 64 - k, (s & 0xf81f) * k + 0x10010, (s & 0x7e0) * k + 0x400); }
 static inline FASTMEM void fill(uint16_t *p, int n, uint16_t c) {
+    if (n >= 48) { const int lead = (int)(-((uintptr_t)p >> 1) & 7), m = (n - lead) >> 3; for (int i = 0; i < lead; i++) p[i] = c; vec_fill(p + lead, m, c); p += lead + m * 8; n -= lead + m * 8; }
     if (((uintptr_t)p & 2) && n) { *p++ = c; n--; }
     uint32_t v = c * 0x10001u, *q = (uint32_t *)p; for (; n >= 8; n -= 8, q += 4) q[0] = q[1] = q[2] = q[3] = v;
     for (; n >= 2; n -= 2) *q++ = v;
@@ -454,9 +456,9 @@ static FASTMEM void bare(raster_work_t *w, const cmd_t *k, uint16_t *p, int row,
         gaps(w, k, p, row, x, e);
         const uint32_t all = k->mode >= 3 ? cov : (cov * k->alpha + 32) >> 6;
         if (!veil && !k->mode && all == 64) { copy(p + x, c + x, e - x); return; }
-        if (!veil && e - x >= 8 && (k->mode < 2 || (k->mode == 4 && all == 64))) {
+        if (!veil && k->mode == 1 && e - x >= 3) { const vec_add_t v = vec_add_make(all); vec_add_part(p - BORDER, c - BORDER, x + BORDER, e - x, &v); return; }
+        if (!veil && e - x >= 8 && (!k->mode || (k->mode == 4 && all == 64))) {
 #define EACH(ONE, MANY) for (; x < e && (x + BORDER) & 7; x++) ONE; const int n = (e - x) >> 3; if (n > 0) { MANY; x += n * 8; } for (; x < e; x++) ONE; return;
-            if (k->mode == 1) { EACH(p[x] = vec_add1(p[x], c[x], all), const vec_add_t v = vec_add_make(all); vec_add(p + x, c + x, n, &v)) }
             if (k->mode == 4) { EACH(p[x] = vec_mul1(p[x], c[x]), vec_mul(p + x, c + x, n)) }
             EACH(p[x] = mix(p[x], c[x], all), const vec_mix_t v = vec_mix_make(all); vec_mix(p + x, c + x, n, &v))
         }
@@ -572,12 +574,12 @@ static FASTMEM void rows_other(raster_work_t *w, const cmd_t *k, uint32_t rows, 
 // Whole pixels are turned at once, parts of pixels are gathered in the buffer of the shaded shapes.
 static inline bool flips(const raster_work_t *w, const cmd_t *k) { return k->kind == K_TABLE && k->logic && k->keep == 0xffff && k->color == 0xffff && !k->mask_write && !(k->mask_read && w->masked); }
 static FASTMEM void rows_flip(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLIP); }
-static FASTMEM void flush(raster_work_t *w, uint16_t *out) { if (w->flips) for (int r = 0; r < STRIP_ROWS; r++) vec_flip(out + r * PANEL_W, w->shade[r], PANEL_W / 8); w->flips = false; }
+static FASTMEM void flush(raster_work_t *w, uint16_t *out) { for (int r = 0; w->flips; w->flips >>= 1, r++) if (w->flips & 1) vec_flip(out + r * PANEL_W, w->shade[r], PANEL_W / 8); }
 
 static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int strip, uint16_t *out) {
     const cmd_t *k = &q->cmd[cmd];
     uint32_t rows = w->rows; w->rows = 0; if (!rows) return;
-    if (flips(w, k)) { if (!w->flips) { memset(w->shade, 0, sizeof w->shade); w->flips = true; } w->filled = 0xffff; rows_flip(w, k, rows, out); return; }
+    if (flips(w, k)) { for (uint32_t r = rows & ~w->flips; r; r &= r - 1) memset(w->shade[first_bit(r)], 0, sizeof w->shade[0]); w->flips |= rows; w->filled = 0xffff; rows_flip(w, k, rows, out); return; }
     flush(w, out);
     if (k->kind == K_SHADED) { memset(w->have, 0, sizeof w->have); w->touched = 0; w->strip = strip; shade(w, k, strip, rows); }
     const bool masks = k->mask_write || (k->mask_read && w->masked), clean = k->kind == K_TABLE && k->logic && k->mode == 1 && !masks && !(w->filled & k->color);
@@ -680,7 +682,7 @@ static FASTMEM bool layered(walk_t walk, raster_work_t *w, uint16_t *out) {
     return true;
 }
 FASTMEM void raster_strip(raster_t *q, raster_work_t *w, int strip, uint16_t *out) {
-    for (int r = 0; r < STRIP_ROWS; r++) { uint16_t *p = out + r * PANEL_W; fill(p, BORDER, 0); fill(p + BORDER, VIEW_W, q->bg); fill(p + BORDER + VIEW_W, BORDER, 0); }
+    vec_fill(out, PANEL_W * STRIP_ROWS / 8, q->bg); if (q->bg) for (int r = 0; r < STRIP_ROWS; r++) { uint16_t *p = out + r * PANEL_W; fill(p, BORDER, 0); fill(p + BORDER + VIEW_W, BORDER, 0); }
     w->masked = false; w->filled = q->bg; bool layers; walk_t walk = {.q = q, .strip = strip, .black = !q->bg}; walk.first = hidden(q, strip, &layers);
     if (layers && layered(walk, w, out)) return;
     for (int i = 0; i < RASTER_PARTS; i++) {

@@ -5,6 +5,7 @@
 // pixels (vec_test); the PC uses only those. p is on a multiple of 16 bytes, n counts blocks of eight pixels.
 // The chip's multiplications stop at the end of the number where the manual lets them wrap (tanmatsu-descent3): nothing here gets there.
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 // ---- one colour over what is there: a of 64 ----
@@ -60,7 +61,19 @@ static inline void vec_mix_c(uint16_t *p, const uint16_t *c, int n, const vec_mi
         *p = ((((d & 0xf800) * t[0] >> 6) + ((s & 0xf800) * t[1] >> 6) + t[2]) & 0xf800) | ((((d & 0x7e0) * t[3] >> 6) + ((s & 0x7e0) * t[4] >> 6) + t[5]) >> 4 & 0x7e0) | (((d & 31) * t[7] >> 6) + ((s & 31) * t[8] >> 6) + t[9]) >> 6; }
 }
 
+// ---- one colour ----
+static inline void vec_fill_c(uint16_t *p, int n, uint16_t c) { for (n *= 8; n--;) *p++ = c; }
+// ---- colours added in part of a row: x pixels after p, n of them; c as p ----
+static inline void vec_add_part_c(uint16_t *p, const uint16_t *c, int x, int n, const vec_add_t *k) { for (int i = x; i < x + n; i++) p[i] = vec_add1(p[i], c[i], k->t[2]); }
+
 #if defined(__riscv) && !defined(VEC_C)
+static inline void vec_fill(uint16_t *p, int n, uint16_t c) {
+    const uint16_t v = c, *t = &v; int four = n >> 2, one = n & 3;
+    __asm__ volatile("esp.vldbc.16.ip q0, %[t], 0\n beqz %[four], 2f\n"
+        "1: addi %[four], %[four], -1\n esp.vst.128.ip q0, %[p], 16\n esp.vst.128.ip q0, %[p], 16\n esp.vst.128.ip q0, %[p], 16\n esp.vst.128.ip q0, %[p], 16\n bnez %[four], 1b\n"
+        "2: beqz %[one], 4f\n 3: addi %[one], %[one], -1\n esp.vst.128.ip q0, %[p], 16\n bnez %[one], 3b\n 4:\n"
+        : [p] "+cr"(p), [t] "+cr"(t), [four] "+r"(four), [one] "+r"(one) : "m"(v) : "memory");
+}
 static inline void vec_mix(uint16_t *p, const uint16_t *c, int n, const vec_mix_t *k) {      // c on a multiple of 16 bytes too
     const uint16_t *t = k->t; uint16_t *o = p; static const uint16_t masks[3] = {0xf800, 0x7e0, 0x1f}; const uint16_t *m = masks;
     __asm__ volatile("esp.movx.w.sar %[sar]\n"
@@ -106,6 +119,16 @@ static inline void vec_add(uint16_t *p, const uint16_t *c, int n, const vec_add_
         "esp.vadd.u16 q0, q0, q3\n esp.vst.128.ip q0, %[o], 16\n bnez %[n], 1b\n"
         : [p] "+cr"(p), [o] "+cr"(o), [c] "+cr"(c), [t] "+cr"(t), [n] "+r"(n) : [sar] "cr"(6) : "memory");
 }
+static inline void vec_add_part(uint16_t *p, const uint16_t *c, int x, int n, const vec_add_t *k) {
+    // the blocks at both ends from a copy of their colours where what is outside is black
+    uint16_t t[8] __attribute__((aligned(16))); p += x & ~7; c += x & ~7; x &= 7; int blocks = (x + n + 7) >> 3; const uint16_t *from = vec_from[x], *until = vec_until[(x + n) & 7];
+#define ENDS(M1, M2) { const uint16_t *a = c, *m = M1, *l = M2; uint16_t *o = t; __asm__ volatile("esp.vld.128.ip q0, %[a], 0\n esp.vld.128.ip q1, %[m], 0\n esp.vld.128.ip q2, %[l], 0\n esp.andq q0, q0, q1\n esp.andq q0, q0, q2\n esp.vst.128.ip q0, %[o], 0\n" : [a] "+cr"(a), [m] "+cr"(m), [l] "+cr"(l), [o] "+cr"(o) : : "memory"); vec_add(p, t, 1, k); }
+    if (blocks == 1) { ENDS(from, until) return; }
+    if (x) { ENDS(from, from) p += 8; c += 8; blocks--; }
+    const bool tail = (x + n) & 7; blocks -= tail; if (blocks) { vec_add(p, c, blocks, k); p += blocks * 8; c += blocks * 8; }
+    if (tail) ENDS(until, until)
+#undef ENDS
+}
 static inline void vec_mul(uint16_t *p, const uint16_t *c, int n) {
     static const uint16_t table[10] = {0xf800, 66, 1024, 0x7e0, 2080, 16, 0x1f, 65535, 8, 132}; const uint16_t *t = table; uint16_t *o = p;
     __asm__ volatile("esp.movx.w.sar %[sar]\n"
@@ -127,6 +150,8 @@ static inline void vec_flip(uint16_t *p, uint16_t *c, int n) {
         : [p] "+cr"(p), [o] "+cr"(o), [c] "+cr"(c), [t] "+cr"(t), [n] "+r"(n) : [sar] "cr"(8) : "memory");
 }
 #else
+#define vec_fill vec_fill_c
+#define vec_add_part vec_add_part_c
 #define vec_blend vec_blend_c
 #define vec_shade vec_shade_c
 #define vec_mix vec_mix_c
@@ -148,6 +173,8 @@ static inline int vec_test(uint16_t *a, uint16_t *b) {      // two places for 64
         for (int j = 0; j < 64; j++) c[j] = (uint16_t)RND;
         const vec_mix_t x = vec_mix_make((uint32_t)(i % 65)); vec_mix(a, c, n, &x); vec_mix_c(b, c, n, &x); SAME
         const vec_add_t y = vec_add_make((uint32_t)(i % 65)); vec_add(a, c, n, &y); vec_add_c(b, c, n, &y); SAME
+        { const int x0 = (int)(RND % 63), n0 = 1 + (int)(RND % (uint32_t)(64 - x0)); vec_add_part(a, c, x0, n0, &y); vec_add_part_c(b, c, x0, n0, &y); SAME }
+        vec_fill(a, n, (uint16_t)i); vec_fill_c(b, n, (uint16_t)i); SAME
         for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
         vec_mul(a, c, n); vec_mul_c(b, c, n); SAME
         for (int j = 0; j < 64; j++) c[j] = e[j] = (uint16_t)(RND % 257);

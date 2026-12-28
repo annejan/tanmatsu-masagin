@@ -8,6 +8,7 @@
 #include <string.h>
 #include "esp_async_memcpy.h"
 #include "esp_attr.h"
+#include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -45,7 +46,7 @@ void draw_by_cpu(bool on) { by_cpu = on; }
 uint32_t draw_helper_stack(void) { return uxTaskGetStackHighWaterMark(helper); }
 
 static void geometry(int core) { (void)core; for (int i; (i = atomic_fetch_add(&next, 1)) < RASTER_PARTS;) raster_geometry(now, i); }
-static void send(worker_t *w, int i, uint16_t *s) { if (by_cpu || !w->dma || esp_async_memcpy(w->dma, to + i * STRIP, s, STRIP * 2, copied, w->idle) != ESP_OK) { memcpy(to + i * STRIP, s, STRIP * 2); xSemaphoreGive(w->idle); } }
+static void send(worker_t *w, int i, uint16_t *s) { if (by_cpu || !w->dma || esp_async_memcpy(w->dma, to + i * STRIP, s, STRIP * 2, copied, w->idle) != ESP_OK) { memcpy(to + i * STRIP, s, STRIP * 2); esp_cache_msync(to + i * STRIP, STRIP * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M); xSemaphoreGive(w->idle); } }
 static void all_sent(worker_t *w) { for (int i = 0; i < w->strips; i++) xSemaphoreTake(w->idle, portMAX_DELAY); for (int i = 0; i < w->strips; i++) xSemaphoreGive(w->idle); }
 static uint16_t *strip_of(worker_t *w, int *turn) { xSemaphoreTake(w->idle, portMAX_DELAY); uint16_t *s = w->strip[*turn]; if (++*turn == w->strips) *turn = 0; return s; }      // copies end in the order they began: this one is free
 static void strips(int core) {

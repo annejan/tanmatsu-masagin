@@ -83,7 +83,7 @@ static void raise_keyboard(void) {
 }
 static void fatal(const char *message) {
     ESP_LOGE(TAG, "%s", message); if (TEST) { NOTE("%s", message); leave(); }
-    tpk_crashlog_pause(true); const int i = panel_free(); screen_text(panel_buffer(i), SAY_TITLE, message, SAY_BACK); panel_show(i, 0);
+    tpk_crashlog_pause(true); const int i = panel_free(); screen_text(panel_buffer(i), SAY_TITLE, message, SAY_BACK); panel_written(i); panel_show(i, 0);
     vTaskDelay(pdMS_TO_TICKS(500)); if (events) xQueueReset(events);
     bsp_input_event_t e; while (events && xQueueReceive(events, &e, portMAX_DELAY) == pdTRUE) if ((e.type == INPUT_EVENT_TYPE_SCANCODE && !(e.args_scancode.scancode & BSP_INPUT_SCANCODE_RELEASE_MODIFIER)) || (e.type == INPUT_EVENT_TYPE_ACTION && e.args_action.type == BSP_INPUT_ACTION_TYPE_POWER_BUTTON && e.args_action.state)) break;
     leave();
@@ -110,7 +110,7 @@ static void not_whole(const char *name, const char *what) { static char m[320]; 
 static int pace_next(uint32_t us) {
     static uint32_t last[4]; static int at, hold = 1; last[at++ & 3] = us; uint32_t a = 0, b = 0;
     for (int i = 0; i < 4; i++) { if (last[i] > a) { b = a; a = last[i]; } else if (last[i] > b) b = last[i]; }
-    const float period = (float)panel_period_us; const int need = (int)ceilf(((float)b + 1200) / period), safe = (int)ceilf(((float)a + 2500) / period);
+    const float period = (float)panel_period_us; const int need = (int)ceilf(((float)b + 800) / period), safe = (int)ceilf(((float)a + 2500) / period);
     if (need > hold) hold = need;
     else if (safe < hold) hold = safe;
     return hold;
@@ -149,7 +149,7 @@ static struct { uint32_t n, late, worst, refreshes, dropped; uint64_t us, play, 
 static void film_task(void *arg) {
     (void)arg; const int64_t born = esp_timer_get_time(); bsp_input_get_queue(&events); raise_keyboard();
     if (!panel_init()) { ESP_LOGE(TAG, "No panel"); leave(); }
-    for (int i = 0; i < 3; i++) { memset(panel_buffer(i), 0, PANEL_W * PANEL_H * 2); }
+    for (int i = 0; i < 3; i++) { memset(panel_buffer(i), 0, PANEL_W * PANEL_H * 2); panel_written(i); }
     panel_show(panel_free(), 0);
     if (!card) fatal(SAY_NO_CARD);
     if (!draw_init()) fatal(SAY_MEMORY);
@@ -210,12 +210,12 @@ static void film_task(void *arg) {
         if (at < stops && t >= stop[at]) { esp_cache_msync(panel_buffer(i), PANEL_W * PANEL_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C); memcpy(kept[at++], panel_buffer(i), PANEL_W * PANEL_H * 2); }
 #endif
         const int64_t n = esp_timer_get_time(); if (n - beat >= 1000000) {
-            if (TEST) ESP_LOGI(TAG, "SYNC %.4f s on the panel in %d us", (double)t, (int)(panel_time(got) - esp_timer_get_time()));
+            if (TEST) ESP_LOGI(TAG, "SYNC %.4f s on the panel in %d us; music %u ms ahead", (double)t, (int)(panel_time(got) - esp_timer_get_time()), (unsigned)sound_ahead());
              const float fps = (float)second * 1e6f / (float)(n - beat); if (fps < slowest) slowest = fps; ESP_LOGI(TAG, "%5.1f s, scene %d: %.1f pictures a second, %.1f ms, late %u, held %d", (double)t, k + 1, (double)fps, second_us / 1e3 / second, (unsigned)late, hold); beat = n; second = second_us = 0; }
     }
     uint32_t gaps, longest, stack; float share; sound_stats(&gaps, &longest, &share, &stack); const double took = (double)(esp_timer_get_time() - began) / 1e6;
     NOTE("RESULT %u pictures in %.1f s: %.2f a second, %u late, the slowest second %.1f", (unsigned)pictures, took, pictures / took, (unsigned)late, (double)slowest);
-    NOTE("RESULT sound: %u gaps, %.1f %% of a core, longest block %u us", (unsigned)gaps, (double)share, (unsigned)longest);
+    NOTE("RESULT sound: %u gaps, %.1f %% of a core taken from the pictures, longest block %u us, %u blocks not decoded ahead", (unsigned)gaps, (double)share, (unsigned)longest, (unsigned)sound_late_blocks());
     for (int k = 0; k < SCENES; k++) if (sum[k].n) { const double n = sum[k].n * 1e3; NOTE("RESULT scene %2d: %4u pictures, %4.1f a second, %u late, mean %.2f ms = play %.2f + geometry %.2f + strips %.2f, worst %.1f, %u dropped", k + 1, (unsigned)sum[k].n, sum[k].n * 1e6 / ((double)sum[k].refreshes * panel_period_us), (unsigned)sum[k].late, sum[k].us / n, sum[k].play / n, sum[k].geometry / n, sum[k].strips / n, sum[k].worst / 1e3, (unsigned)sum[k].dropped); }
     NOTE("RESULT internal %u free, %u at the least; PSRAM %u free; stacks left: film %u, helper %u, sound %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(film), (unsigned)draw_helper_stack(), (unsigned)stack);
 #if TEST

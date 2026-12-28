@@ -49,8 +49,8 @@ uint32_t panel_refreshes(void) { return count; }
 int panel_shown(void) { return scanned; }
 int64_t panel_time(uint32_t refresh) { uint32_t c; int64_t a; do { c = count; a = count_at; } while (c != count); return a + (int64_t)(int32_t)(refresh - c) * panel_period_us; }
 int panel_free(void) { for (int k = 0;; k++) { for (int i = 0; i < 3; i++) if (i != selected && i != scanned) return i; xSemaphoreTake(tick, pdMS_TO_TICKS(40)); if (k > 100) return (selected + 1) % 3; } }
+void panel_written(int i) { esp_cache_msync(fb[i], 480 * 800 * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M); }
 uint32_t panel_show(int i, uint32_t refresh) {
-    esp_cache_msync(fb[i], 480 * 800 * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
     for (int k = 0; k < 20 && (scanned != selected || (int32_t)(count + 1 - refresh) < 0); k++) xSemaphoreTake(tick, pdMS_TO_TICKS(40));
     bsp_display_blit(0, 0, 480, 1, fb[i]); selected = i;    // one row: the cache is written back already
     return count + 1;
