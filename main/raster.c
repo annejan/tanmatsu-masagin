@@ -264,13 +264,35 @@ void raster_geometry(raster_t *q, int part) {
 
 // ------------------------------------------------------------------ strips
 
+// A mark stands for its cell and the one after it.
 // The area that an edge leaves in one cell: dy rows (256 is a whole one), mean (0 to 256): how far to the right inside the cell the edge is.
-#define CELL(A, M, x, dy, mean) { int X = (x), D = (dy), E = D * (mean); (A)[X] += D * 256 - E; (A)[X + 1] += E; uint32_t *Q = (M) + (X >> 5); X &= 31; Q[0] |= 3u << X; if (X == 31) Q[1] |= 1; }
+#define CELL(A, M, x, dy, mean) { int X = (x), D = (dy), E = D * (mean); int32_t *C_ = (A) + X; C_[0] += D * 256 - E; C_[1] += E; (M)[X >> 5] |= 1u << (X & 31); }
 static FASTMEM __attribute__((noinline)) void slice(raster_work_t *w, int row, int a, int b, int dy) {        // columns in 1/128, inside one row
     int32_t *A = w->acc[row]; uint32_t *M = w->mark[row]; int x = a >> 7, y = b >> 7; if (x == y) { CELL(A, M, x, dy, a + b - (x << 8)) return; }
     if (a > b) { int t = a; a = b; b = t; x = a >> 7; y = b >> 7; }
     int k = (dy * 65536) / (b - a), done = 0;
     for (int from = a; x <= y; x++) { int to = x == y ? b : (x + 1) << 7, sum = x == y ? dy : (k * (to - a)) >> 16; if (sum != done) CELL(A, M, x, sum - done, from + to - (x << 8)) done = sum; from = to; }
+}
+// The rows that an edge crosses from top to bottom. at: columns in 1/4096 of 1/128; ends: it may leave the picture by a rounding.
+static inline __attribute__((always_inline)) int whole_rows(raster_work_t *w, int32_t *A, uint32_t *M, int r, int b, int at, int K, int sign, bool ends) {
+    const int full = 256 * sign, wide = K >> 12, inv = wide > 1 || wide < -1 ? (65536 * 256) / (wide < 0 ? -wide : wide) : 0; int to = at >> 12; if (ends) to = to < 0 ? 0 : to > VIEW_W * 128 ? VIEW_W * 128 : to;
+    for (; r < b; r++) {
+        const int from = to; at += K; to = at >> 12; if (ends) { if (to < 0) to = 0; if (to > VIEW_W * 128) to = VIEW_W * 128; } A += VIEW_W + 2; M += WORDS;
+        int x = from >> 7, y = to >> 7; if (x == y) { CELL(A, M, x, full, from + to - (x << 8)) continue; }
+        int lo = from, hi = to; if (lo > hi) { lo = to; hi = from; int t = x; x = y; y = t; }
+        if (hi - lo < 2) { slice(w, r, from, to, full); continue; }
+        int32_t *C = A + x;
+        if (y == x + 1) {           // the usual case: two cells
+            int edge = y << 7, first = ((edge - lo) * inv) >> 16; if (first > 256) first = 256;
+            int second = 256 - first, e = first * (lo + edge - (x << 8)), f = second * (hi - edge), c = first * 256 - e, d = e + second * 256 - f; if (sign < 0) { c = -c; d = -d; f = -f; }
+            C[0] += c; C[1] += d; C[2] += f; const int l = x & 31; M[x >> 5] |= 3u << l; if (l == 31) M[(x >> 5) + 1] |= 1; continue;
+        }
+        const int base = x; int done = 0, carry = 0, end = (x + 1) << 7, sum = (end - lo) * inv, mean = lo & 127;
+        for (const int step = inv << 7; x < y; x++) { int all = sum >> 16; sum += step; if (all > 256) all = 256; int D = (all - done) * sign, E = D * (mean + 128); mean = 0; *C++ += D * 256 - E + carry; carry = E; done = all; }
+        int D = (256 - done) * sign, E = D * (hi - (y << 7)); C[0] += D * 256 - E + carry; C[1] += E;
+        for (int j = base; j <= y; ) { int l = j & 31, z = 32 - l; if (z > y + 1 - j) z = y + 1 - j; M[j >> 5] |= (0xffffffffu >> (32 - z)) << l; j += z; }
+    }
+    return to;
 }
 static inline FASTMEM void add_edge(raster_work_t *w, const piece_t *p) {
     int c0 = p->c0, c1 = p->c1, r0 = p->r0, r1 = p->r1, sign = 1; if (r0 > r1) { int t = r0; r0 = r1; r1 = t; t = c0; c0 = c1; c1 = t; sign = -1; }
@@ -280,23 +302,10 @@ static inline FASTMEM void add_edge(raster_work_t *w, const piece_t *p) {
     if (c0 == c1) {
         int x = c0 >> 7, mean = (c0 & 127) * 2; CELL(A, M, x, (256 - (r0 & 255)) * sign, mean) for (int r = a + 1; r < b; r++) { A += VIEW_W + 2; M += WORDS; CELL(A, M, x, 256 * sign, mean) } A += VIEW_W + 2; M += WORDS; CELL(A, M, x, (r1 - (b << 8)) * sign, mean) return;
     }
-    float k = (float)(c1 - c0) / (r1 - r0); int32_t K = b > a + 1 ? (int32_t)(k * 65536 * 16) : 0, at = (c0 << 12) + (int)(k * (((a + 1) << 8) - r0) * 4096); int from = c0, to = at >> 12;     // columns in 1/4096 of 1/128
+    float k = (float)(c1 - c0) / (r1 - r0); int32_t K = b > a + 1 ? (int32_t)(k * 65536 * 16) : 0, at = (c0 << 12) + (int)(k * (((a + 1) << 8) - r0) * 4096); int from = c0, to = at >> 12;
     to = to < 0 ? 0 : to > VIEW_W * 128 ? VIEW_W * 128 : to;
-    slice(w, a, from, to, (256 - (r0 & 255)) * sign); const int full = 256 * sign, wide = K >> 12, inv = wide > 1 || wide < -1 ? (65536 * 256) / (wide < 0 ? -wide : wide) : 0;
-    for (int r = a + 1; r < b; r++) {
-        from = to; at += K; to = at >> 12; if (to < 0) to = 0; if (to > VIEW_W * 128) to = VIEW_W * 128; A += VIEW_W + 2; M += WORDS;
-        int x = from >> 7, y = to >> 7; if (x == y) { CELL(A, M, x, full, from + to - (x << 8)) continue; }
-        int lo = from, hi = to; if (lo > hi) { lo = to; hi = from; int t = x; x = y; y = t; }
-        if (hi - lo < 2) { slice(w, r, from, to, full); continue; }
-        if (y != x + 1) {
-            int32_t *C = A + x; int col = lo, done = 0, carry = 0; const int base = x; for (; x < y; x++) { int end = (x + 1) << 7, sum = ((end - lo) * inv) >> 16; if (sum > 256) sum = 256; int D = (sum - done) * sign, E = D * (col + end - (x << 8)); *C++ += D * 256 - E + carry; carry = E; done = sum; col = end; }
-            int D = (256 - done) * sign, E = D * (hi - col); C[0] += D * 256 - E + carry; C[1] += E; for (int j = base; j <= y + 1; ) { int l = j & 31, z = 32 - l; if (z > y + 2 - j) z = y + 2 - j; M[j >> 5] |= (0xffffffffu >> (32 - z)) << l; j += z; }
-            continue;
-        }
-        int edge = y << 7, first = ((edge - lo) * inv) >> 16; if (first > 256) first = 256;    // the usual case: two cells
-        int second = 256 - first, e = first * (lo + edge - (x << 8)), f = second * (hi - edge); int32_t *C = A + x; int c = first * 256 - e, d = e + second * 256 - f; if (sign < 0) { c = -c; d = -d; f = -f; }
-        C[0] += c; C[1] += d; C[2] += f; { const int l = x & 31; M += x >> 5; M[0] |= 7u << l; if (l > 29) M[1] |= 7u >> (32 - l); M -= x >> 5; }
-    }
+    slice(w, a, from, to, (256 - (r0 & 255)) * sign);
+    const int last = at + K * (b - a - 1); if (at >= 0 && last >= 0 && at <= VIEW_W << 19 && last <= VIEW_W << 19) to = whole_rows(w, A, M, a + 1, b, at, K, sign, false); else to = whole_rows(w, A, M, a + 1, b, at, K, sign, true);
     slice(w, b, to, c1, (r1 - (b << 8)) * sign);
 }
 
@@ -501,14 +510,14 @@ static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, cons
 #define COVER (how == FLIP ? (((uint32_t)(sum < 0 ? -sum : sum) + 128) >> 8) : (((uint32_t)(sum < 0 ? -sum : sum) + 512) >> 10))
     for (int r = 0; rows; rows >>= 1, r++) {
         if (!(rows & 1)) continue;
-        int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = how == LIST_IT ? NULL : out + r * PANEL_W + BORDER; int32_t *acc = w->acc[r]; uint32_t *mark = w->mark[r];
+        int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = how == LIST_IT ? NULL : out + r * PANEL_W + BORDER; int32_t *acc = w->acc[r]; uint32_t *mark = w->mark[r], carry = 0;
         for (int i = 0; i < WORDS; i++) {
-            uint32_t m = mark[i]; if (!m) continue;
+            const uint32_t one = mark[i]; uint32_t m = one | one << 1 | carry; carry = one >> 31; if (!m) continue;
             mark[i] = 0; int x = i * 32; if (i == WORDS - 1) { acc[VIEW_W] = acc[VIEW_W + 1] = 0; m &= (1u << TAIL) - 1; }     // two cells more than there are pixels
             while (m) {
                 if (!(m & 1)) { const int z = first_bit(m); m >>= z; x += z; }
                 if (cov && x > from) PUT(from, x)
-                for (int32_t *c = acc + x;; c++) {          // cells side by side: a pixel each
+                for (int32_t *c = acc + x; ; c++) {          // cells side by side: a pixel each
                     const int s = *c; *c = 0; sum += s; cov = COVER; if (cov > (how == FLIP ? 256 : 64)) cov = how == FLIP ? 256 : 64;
                     m >>= 1; x++; if (!(m & 1)) break;
                     if (how == LIST_IT) { if (cov) PUT(x - 1, x) } else dot(w, k, p, r, x - 1, cov, how, color, alpha);
