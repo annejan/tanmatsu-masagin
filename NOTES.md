@@ -31,7 +31,7 @@ The badge is shared. No esptool and no `idf.py flash` on its ports.
 
 What to put on the badge for a run:
 
-1. `masagin.bin` as com.annejan.masagin (`make install DEVICE=tanmatsu TEST=1` does it; 0.6 MB).
+1. `build/tanmatsu-test/application.bin` as com.annejan.masagin, title Masagin (0.56 MB).
 2. On the card, in `/sd/masagin/`: `loader.dat`, `masagin.dat`, `masagin.ogg` from `work/` (13.2 MB). An install from the app repository has them in
    `/sd/apps/com.annejan.masagin/`; the app looks there first.
 3. For a TEST=1 build, `/sd/masagin/run.txt`, one line:
