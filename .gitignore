@@ -1,4 +1,12 @@
 /upstream/
 /work/
 /obj/
+/build/
+/managed_components/
+/badgelink/
+/dist/
+sdkconfig_*
+.IDF_PATH
+.IDF_TOOLS_PATH
 __pycache__/
+build.log

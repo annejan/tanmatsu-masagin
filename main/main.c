@@ -1,0 +1,210 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// Masagin, a demo by Neuro and Farbrausch, on the Tanmatsu. The show's files come from the SD card into PSRAM. The music's
+// place at the codec is the clock: each picture is drawn for the moment when the panel will show it, and when drawing takes
+// longer than a refresh there are fewer pictures, never a slower show. Esc or the power button leaves; so does the end.
+//
+// TEST=1 (make build TEST=1) is for runs with nobody there: the amplifier stays off, the codec gets zeros, and the numbers go to
+// the console and to /sd/masagin/log.txt. /sd/masagin/run.txt may hold "FROM TO TIME,TIME,...": seconds, and the times to keep the
+// panel's own picture of (/sd/masagin/shot-*.rle, tools/rle2png.py); or "bench TIME TIME ..." or "crash" or "hang".
+#ifndef TEST
+#define TEST 0
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "bsp/audio.h"
+#include "bsp/device.h"
+#include "bsp/display.h"
+#include "bsp/input.h"
+#include "bsp/storage.h"
+#include "draw.h"
+#include "esp_app_desc.h"
+#include "esp_cache.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/timers.h"
+#include "hal/wdt_hal.h"
+#include "nvs_flash.h"
+#include "panel.h"
+#include "screen.h"
+#include "sound.h"
+#include "tpk_crashlog.h"
+#include "tpk_heartbeat.h"
+#include "tpk_sdlog.h"
+
+#define SD "/sd"
+#define OWN SD "/masagin"
+#define STORE SD "/apps/com.annejan.masagin"
+static const char TAG[] = "masagin";
+enum { POOL = 6 << 20, SCENES = 16 };
+#define SCENE_S (64 * 60 / 130.f)
+static bool card, crashed; static QueueHandle_t events; static TaskHandle_t film;
+#define NOTE(...) do { ESP_LOGI(TAG, __VA_ARGS__); if (TEST) tpk_heartbeat_note(__VA_ARGS__); } while (0)
+
+static void leave(void) {
+    tpk_crashlog_pause(true); sound_stop(); if (TEST) { NOTE("AUTORUN done"); vTaskDelay(pdMS_TO_TICKS(1200)); }
+    tpk_heartbeat_quit(); tpk_sdlog_stop(); bsp_device_restart_to_launcher(); for (;;) vTaskDelay(1000);
+}
+static void keys(void) {
+    bsp_input_event_t e; tpk_crashlog_progress();
+    while (events && xQueueReceive(events, &e, 0) == pdTRUE) {
+        if (e.type == INPUT_EVENT_TYPE_ACTION) { if (e.args_action.type == BSP_INPUT_ACTION_TYPE_POWER_BUTTON && e.args_action.state) leave(); if (e.args_action.type == BSP_INPUT_ACTION_TYPE_AUDIO_JACK) sound_jack(e.args_action.state); }
+        if (e.type == INPUT_EVENT_TYPE_NAVIGATION && e.args_navigation.state) switch (e.args_navigation.key) {
+            case BSP_INPUT_NAVIGATION_KEY_ESC: leave(); break;
+            case BSP_INPUT_NAVIGATION_KEY_VOLUME_UP: sound_key(5); break;
+            case BSP_INPUT_NAVIGATION_KEY_VOLUME_DOWN: sound_key(-5); break;
+            default: break;
+        }
+    }
+}
+// The one task of the BSP that reads the keys and the power button has priority 0: beside two busy cores it would hear nothing.
+static void raise_keyboard(void) {
+    char name[configMAX_TASK_NAME_LEN]; strlcpy(name, "Tanmatsu coprocessor interrupt task", sizeof name); const TaskHandle_t t = xTaskGetHandle(name);
+    if (t) vTaskPrioritySet(t, 7);
+    vTaskPrioritySet(xTimerGetTimerDaemonTaskHandle(), 7); NOTE("Keyboard task: %s", t ? "raised" : "NOT FOUND");
+}
+static void fatal(const char *message) {
+    ESP_LOGE(TAG, "%s", message); if (TEST) { NOTE("%s", message); leave(); }
+    tpk_crashlog_pause(true); const int i = panel_free(); screen_text(panel_buffer(i), "Masagin", message, "Press any key to go back"); panel_show(i, 0);
+    vTaskDelay(pdMS_TO_TICKS(500)); if (events) xQueueReset(events);
+    bsp_input_event_t e; while (events && xQueueReceive(events, &e, portMAX_DELAY) == pdTRUE) if ((e.type == INPUT_EVENT_TYPE_SCANCODE && !(e.args_scancode.scancode & BSP_INPUT_SCANCODE_RELEASE_MODIFIER)) || (e.type == INPUT_EVENT_TYPE_ACTION && e.args_action.type == BSP_INPUT_ACTION_TYPE_POWER_BUTTON && e.args_action.state)) break;
+    leave();
+}
+
+// ---- files: next to the app, as the app repository installs them, or in the show's own folder ----
+typedef struct { int fd; uint32_t size, at; uint8_t *data; } file_t;
+static file_t find(const char *name) {
+    static const char *const at[] = {STORE, OWN}; file_t f = {.fd = -1};
+    for (int i = 0; i < 2 && f.fd < 0; i++) { char p[96]; struct stat s; snprintf(p, sizeof p, "%s/%s", at[i], name); if (stat(p, &s) == 0 && s.st_size > 0 && (f.fd = open(p, O_RDONLY)) >= 0) { f.size = (uint32_t)s.st_size; ESP_LOGI(TAG, "%s: %u bytes", p, (unsigned)f.size); } }
+    if (f.fd >= 0 && !(f.data = heap_caps_aligned_alloc(128, (f.size + 1023) & ~511u, MALLOC_CAP_SPIRAM))) { close(f.fd); f.fd = -1; ESP_LOGE(TAG, "No memory for %s", name); }
+    return f;
+}
+static bool more(file_t *f) {               // the next piece; false on an error
+    const uint32_t want = f->size - f->at < 131072 ? f->size - f->at : 131072; const ssize_t n = read(f->fd, f->data + f->at, want);
+    if (n <= 0) { ESP_LOGE(TAG, "Read %u of %u: %s", (unsigned)f->at, (unsigned)f->size, strerror(errno)); return false; }
+    f->at += (uint32_t)n; if (f->at == f->size) { close(f->fd); f->fd = -1; } return true;
+}
+static const char MISSING[] = "The show's files are not there, or not whole.\n\nInstall Masagin again from the app repository on the SD card, or copy loader.dat, masagin.dat and masagin.ogg to the folder masagin on the card.";
+
+// ---- how long a picture stays: whole refreshes, as many as drawing needs, and steady ----
+static struct { float peak; int hold, easy; } pace = {.hold = 1};
+static int pace_next(uint32_t us) {
+    pace.peak = (float)us > pace.peak ? (float)us : pace.peak + ((float)us - pace.peak) * .15f; const float period = (float)panel_period_us; const int need = (int)ceilf((pace.peak + 1200) / period);
+    if (need > pace.hold) { pace.hold = need; pace.easy = 0; }
+    else if (need < pace.hold && pace.peak + 2500 < period * (float)(pace.hold - 1)) { if (++pace.easy > 5) { pace.hold--; pace.easy = 0; } }
+    else pace.easy = 0;
+    return pace.hold;
+}
+
+#if TEST
+static void save(const char *name, const uint16_t *p) {     // runs of 16-bit pixels: count, pixel
+    FILE *f = fopen(name, "wb"); if (!f) { ESP_LOGE(TAG, "%s not written", name); return; }
+    static uint16_t b[2048]; int k = 0; const int n = PANEL_W * PANEL_H; for (int i = 0; i < n;) { int j = i + 1; while (j < n && p[j] == p[i] && j - i < 65535) j++; b[k++] = (uint16_t)(j - i); b[k++] = p[i]; i = j; if (k == 2048) { fwrite(b, 2, 2048, f); k = 0; } } fwrite(b, 2, (size_t)k, f); fclose(f);
+}
+static void bench(show_t *s, raster_t *r, FILE *f) {        // each time: ten pictures from there on, copied by the DMA and by the cores
+    float t; while (fscanf(f, "%f", &t) == 1) for (int cpu = 0; cpu < 2; cpu++) {
+        draw_by_cpu(cpu); show_rewind(s); uint32_t v[4] = {0}; draw_us_t u = {0};
+        for (int i = 0; i < 12; i++) { const int k = panel_free(); const int64_t a = esp_timer_get_time(); draw_picture(s, r, t + (float)i / 30, panel_buffer(k), &u); const uint32_t all = (uint32_t)(esp_timer_get_time() - a); panel_show(k, 0); if (i > 1) { v[0] += all; v[1] += u.play; v[2] += u.geometry; v[3] += u.strips; } tpk_crashlog_progress(); }
+        NOTE("BENCH %6.2f s %s: %6.2f ms = play %5.2f + geometry %5.2f + strips %6.2f; %u edges, %u pieces, %u dropped", (double)t, cpu ? "cpu" : "dma", v[0] / 1e4, v[1] / 1e4, v[2] / 1e4, v[3] / 1e4, (unsigned)u.work.edges, (unsigned)u.work.pieces, (unsigned)u.work.dropped);
+    }
+    draw_by_cpu(false);
+}
+#endif
+
+static struct { uint32_t n, late, worst, refreshes, dropped; uint64_t us, play, geometry, strips; } sum[SCENES];
+static void film_task(void *arg) {
+    (void)arg; const int64_t born = esp_timer_get_time(); bsp_input_get_queue(&events); raise_keyboard();
+    if (!panel_init()) { ESP_LOGE(TAG, "No panel"); leave(); }
+    for (int i = 0; i < 3; i++) { memset(panel_buffer(i), 0, PANEL_W * PANEL_H * 2); }
+    panel_show(panel_free(), 0);
+    if (!card) fatal("There is no SD card, or it cannot be read.\n\nThe show and its music are on it.");
+    if (!draw_init()) fatal("There is not enough memory.");
+
+    // the original's own bar while the show loads
+    file_t bar = find("loader.dat"), dat = find("masagin.dat"), ogg = find("masagin.ogg"); if (bar.fd < 0 || dat.fd < 0 || ogg.fd < 0) fatal(MISSING);
+    while (bar.fd >= 0) if (!more(&bar)) fatal(MISSING);
+    show_t *loader = show_open(bar.data, bar.size, PANEL_H, PANEL_W); raster_t *r = raster_open(loader, POOL); if (!loader || !r) fatal(MISSING);
+    const uint32_t all = dat.size + ogg.size;
+    while (dat.fd >= 0 || ogg.fd >= 0) {
+        if (!more(dat.fd >= 0 ? &dat : &ogg)) fatal(MISSING);
+        keys(); const float t = 100.f * (float)((uint64_t)(dat.at + ogg.at) * 1000 / all) / 1000; const int i = panel_free(); draw_picture(loader, r, t < .1f ? .1f : t, panel_buffer(i), NULL); panel_show(i, 0);
+    }
+    const int loaded = (int)((esp_timer_get_time() - born) / 1000); raster_close(r); show_close(loader); heap_caps_free(bar.data);
+    show_t *s = show_open(dat.data, dat.size, PANEL_H, PANEL_W); r = s ? raster_open(s, POOL) : NULL; if (!r || !sound_open(ogg.data, ogg.size)) fatal(MISSING);
+    float from = 0, end = sound_length();
+#if TEST
+    static float stop[24]; static uint16_t *kept[24]; int stops = 0, at = 0;
+    { FILE *f = fopen(OWN "/run.txt", "r"); char word[8] = "", list[200] = "";
+      if (f && fscanf(f, "%7s", word) == 1) {
+          if (!strcmp(word, "bench")) { bench(s, r, f); fclose(f); leave(); }
+          if (!strcmp(word, "crash")) abort();
+          if (!strcmp(word, "hang")) for (;;) vTaskDelay(1);
+          rewind(f); float to = 0; if (fscanf(f, "%f %f %199s", &from, &to, list) >= 2 && to > from && to < end) end = to;
+          for (char *c = list; *c && stops < 24;) { char *e; stop[stops] = strtof(c, &e); if (e == c) break; if ((kept[stops] = heap_caps_malloc(PANEL_W * PANEL_H * 2, MALLOC_CAP_SPIRAM))) stops++; c = *e == ',' ? e + 1 : e; }
+      }
+      if (f) fclose(f); NOTE("AUTORUN from %.1f s to %.1f s, %d pictures kept", (double)from, (double)end, stops); }
+#endif
+    if (!sound_start(from, TEST)) fatal("The sound does not start, and the show follows it.");
+    while (!sound_ready()) vTaskDelay(1);
+    NOTE("Loaded in %d ms; refresh %u us; internal %u free, largest %u; PSRAM %u free", loaded, (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+
+    uint32_t last = panel_refreshes() + 1, pictures = 0, late = 0, second = 0, second_us = 0; int hold = 1; int64_t beat = esp_timer_get_time(); const int64_t began = beat; float slowest = 1e9f;
+    for (;;) {
+        keys(); const int i = panel_free(); uint32_t want = last + (uint32_t)hold; const uint32_t c = panel_refreshes(); if ((int32_t)(want - c) < 2) want = c + 2;
+        float t = sound_time(panel_time(want)); if (t >= end) break;
+        if (t < 0) t = 0;
+        const int64_t a = esp_timer_get_time(); draw_us_t u; draw_picture(s, r, t, panel_buffer(i), &u); const uint32_t us = (uint32_t)(esp_timer_get_time() - a);
+        const uint32_t got = panel_show(i, want); int k = (int)(t / SCENE_S); if (k >= SCENES) k = SCENES - 1;
+        const bool behind = got != want && pictures > 3; sum[k].n++; sum[k].us += us; sum[k].play += u.play; sum[k].geometry += u.geometry; sum[k].strips += u.strips; sum[k].late += behind; sum[k].refreshes += got - last; sum[k].dropped += u.work.dropped; if (us > sum[k].worst) sum[k].worst = us;
+        late += behind; last = got; pictures++; second++; second_us += us; hold = pace_next(us); tpk_heartbeat_frame();
+#if TEST
+        if (at < stops && t >= stop[at]) { esp_cache_msync(panel_buffer(i), PANEL_W * PANEL_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C); memcpy(kept[at++], panel_buffer(i), PANEL_W * PANEL_H * 2); }
+#endif
+        const int64_t n = esp_timer_get_time(); if (n - beat >= 1000000) { const float fps = (float)second * 1e6f / (float)(n - beat); if (fps < slowest) slowest = fps; ESP_LOGI(TAG, "%5.1f s, scene %d: %.1f pictures a second, %.1f ms, late %u, held %d", (double)t, k + 1, (double)fps, second_us / 1e3 / second, (unsigned)late, hold); beat = n; second = second_us = 0; }
+    }
+    uint32_t gaps, longest, stack; float share; sound_stats(&gaps, &longest, &share, &stack); const double took = (double)(esp_timer_get_time() - began) / 1e6;
+    NOTE("RESULT %u pictures in %.1f s: %.2f a second, %u late, the slowest second %.1f", (unsigned)pictures, took, pictures / took, (unsigned)late, (double)slowest);
+    NOTE("RESULT sound: %u gaps, %.1f %% of a core, longest block %u us", (unsigned)gaps, (double)share, (unsigned)longest);
+    for (int k = 0; k < SCENES; k++) if (sum[k].n) { const double n = sum[k].n * 1e3; NOTE("RESULT scene %2d: %4u pictures, %4.1f a second, %u late, mean %.2f ms = play %.2f + geometry %.2f + strips %.2f, worst %.1f, %u dropped", k + 1, (unsigned)sum[k].n, sum[k].n * 1e6 / ((double)sum[k].refreshes * panel_period_us), (unsigned)sum[k].late, sum[k].us / n, sum[k].play / n, sum[k].geometry / n, sum[k].strips / n, sum[k].worst / 1e3, (unsigned)sum[k].dropped); }
+    NOTE("RESULT internal %u free, %u at the least; PSRAM %u free; stacks left: film %u, helper %u, sound %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(film), (unsigned)draw_helper_stack(), (unsigned)stack);
+#if TEST
+    for (int i = 0; i < at; i++) { char p[48]; snprintf(p, sizeof p, OWN "/shot-%05d.rle", (int)(stop[i] * 100 + .5f)); save(p, kept[i]); tpk_crashlog_progress(); }
+#endif
+    leave();
+}
+
+// The bootloader's watchdog stayed on once in tanmatsu-supertux (main/main.c, MIT, from there): look, and repeat.
+static int stop_boot_watchdog(void) {
+    wdt_hal_context_t rtc = RWDT_HAL_CONTEXT_DEFAULT(); int n = 0;
+    while (wdt_hal_is_enabled(&rtc) && n < 1000) { wdt_hal_write_protect_disable(&rtc); wdt_hal_disable(&rtc); esp_rom_delay_us(20); wdt_hal_write_protect_enable(&rtc); esp_rom_delay_us(20); n++; }
+    return n;
+}
+void app_main(void) {
+    const int watchdog = stop_boot_watchdog(); crashed = tpk_crashlog_pending(); nvs_flash_init();       // never erased: the launcher's settings live there
+    const bsp_configuration_t cfg = {.display = {.requested_color_format = BSP_DISPLAY_COLOR_FORMAT_16_565RGB, .num_fbs = 3}}; const esp_err_t r = bsp_device_initialize(&cfg);
+    if (r != ESP_OK) { ESP_LOGE(TAG, "BSP: %s", esp_err_to_name(r)); vTaskDelay(100); bsp_device_restart_to_launcher(); return; }
+    bsp_audio_set_amplifier(false); for (int i = 0; i < 3 && !card; i++) { if (i) vTaskDelay(pdMS_TO_TICKS(300)); card = bsp_storage_mount(BSP_STORAGE_TYPE_SDCARD, SD) == ESP_OK; }
+    if (card) {
+        mkdir(OWN, 0777);
+#ifndef RELEASE
+        tpk_sdlog_start(OWN "/log.txt", OWN "/log.old.txt");
+#endif
+    }
+    char elf[17]; esp_app_get_elf_sha256(elf, sizeof elf); ESP_LOGI(TAG, "Masagin %s, ELF %s%s", esp_app_get_description()->version, elf, TEST ? ", a silent test build" : "");
+    tpk_crashlog_report(); tpk_crashlog_report_stall(); tpk_sdlog_flush();
+    if (crashed) { if (TEST) tpk_heartbeat_note_crash(OWN "/test.txt"); ESP_LOGW(TAG, "The last run crashed: to the launcher"); vTaskDelay(pdMS_TO_TICKS(1200)); tpk_sdlog_stop(); bsp_device_restart_to_launcher(); return; }
+    if (TEST && card) tpk_heartbeat_record(OWN "/test.txt");
+    NOTE("Boot watchdog: off after %d tries", watchdog); tpk_crashlog_watch();
+    if (xTaskCreatePinnedToCore(film_task, "film", 12288, NULL, 5, &film, 0) != pdPASS) { ESP_LOGE(TAG, "No memory for the task"); bsp_device_restart_to_launcher(); }
+}

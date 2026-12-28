@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Packs the show that upstream's own tools have built into the one file that the badge's player reads.
 
-    pack.py BUILD_DIR OUT.dat        BUILD_DIR holds masagin/demo.msg.o and the .bsm models
+    pack.py BUILD_DIR OUT.dat [SCRIPT]        BUILD_DIR holds masagin/SCRIPT.msg.o (demo, or loader for the bar while it loads) and the .bsm models
 
 Everything that upstream works out while it loads is worked out here: random values, the springs of the faders,
 the matrices of roots and anchors, the automatic flags of a verb. Meshes become closed outlines: an edge that two
@@ -163,7 +163,7 @@ class Group:
 
 
 def main():
-    build, out = sys.argv[1:3]; S = read_script(os.path.join(build, 'masagin/demo.msg.o'))
+    build, out = sys.argv[1:3]; S = read_script(os.path.join(build, 'masagin', (sys.argv[3:] or ['demo'])[0] + '.msg.o'))
     models = [Model(os.path.join(build, 'masagin', n + '.bsm')) for n in S['models']]; groups = {}; glist = []
     ents, ops, faders, fkey, routes, rkey = [], [], [], {}, [], {}; order = []; samples = []
     def group(mi, name):
@@ -263,7 +263,7 @@ def main():
         n = sum(id(m) in idx for m in g.meshes); b += struct.pack('<ii4f', k, n, *g.box); k += n
     sec.append(b); sec.append(np.array(gm, '<u2').tobytes())
     sec.append(b''.join(struct.pack('<4f4fIIIIIIII', *m.hsla, *m.box, m.flat, p0, l0, nlo, t0, ntr, vofs.get(id(m), 0), m.nv | int(m.gouraud) << 31) for m, p0, l0, nlo, t0, ntr in mrec))
-    sec.append(np.array(loops, '<u4').tobytes()); sec.append(np.concatenate(pts).astype('<f4').tobytes()); sec.append(np.concatenate(tri).tobytes())
+    sec.append(np.array(loops, '<u4').tobytes()); sec.append(np.concatenate(pts).astype('<f4').tobytes()); sec.append(np.concatenate(tri).tobytes() if tri else b'')
     sec.append(b''.join(np.rec.fromarrays([m.v[:, 0], m.v[:, 1], m.uv[:, 0], m.uv[:, 1], m.col if m.col is not None else np.full(m.nv, 0xffffffff, '<u4')], dtype='<f4,<f4,<f4,<f4,<u4').tobytes() for m in vtx))
     k = 0; b = b''; rb = b''
     for r in routes: b += struct.pack('<II', k, len(r.pts)); k += len(r.pts); rb += np.column_stack([r.pts, r.len]).astype('<f4').tobytes()
