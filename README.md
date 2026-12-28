@@ -6,7 +6,7 @@ at 360 MHz and no GPU. All sixteen scenes, the whole music, and the makers' own 
 
 The badge has its own small player and a software renderer in C. Every edge is smoothed by the area that it covers, in the
 full 800x480 with the original's black borders. The music is the clock: when a picture takes too long there are fewer of them, and
-the show stays in time. The original's motion blur and glow are not there.
+the show stays in time. The original's glow is in the seven scenes that have time for it; its motion blur is not there.
 
 Esc or the power button leaves, the volume keys work, and headphones do too.
 

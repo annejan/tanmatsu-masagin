@@ -39,6 +39,8 @@ What to put on the badge for a run:
    - `0 0 20,65,140,252,293,366,421,455`: the whole show (474 s), and the panel's own picture kept at those seconds (0.75 MB of PSRAM each, room for about 8), written as
      `/sd/masagin/shot-<hundredths>.rle`; `tools/rle2png.py` makes a PNG of it.
    - `loud 0 0`: the whole show with its music, at volume 60. `shots 20 65 ...`: only the panel's pictures at those seconds.
+   - `keys 0 0`, `power 0 0`: nine seconds of the show in which volume keys, headphones in and out, and then Esc or the power button come through the BSP's own queue.
+     The console says PRESS for each and "Volume <n>, headphones/loudspeaker" for what it did.
    - `crash`, `hang`: tests of the crash report.
    Without the file the whole show plays.
 4. Results: `/sd/masagin/test.txt` (lines with BENCH and RESULT; the last line of a good run is `AUTORUN done`) and `/sd/masagin/log.txt`.
@@ -64,7 +66,21 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
   scene 3 from 24 to 29. Not on a badge yet.
 - The normal build: 15 s heard and logged, then sent to the launcher over JTAG. Esc, the volume keys and headphones were not tried.
 
+**2026-12-28, the build after it** (3bb39ee and the documents after it), PC and simulator only, not on a badge yet:
+- Renderer: mean over the show 24 to 19.5 ms, worst of 467 pictures 75 ms (SCOUT.md). The pictures are the same but for one step of colour in a few hundred pixels.
+  Whole show with the address and undefined-behaviour checks: clean, no shape dropped.
+- Glow in seven scenes. Its vector code is tested against C at the start (`Glow: 0 values differ from C`); if the chip gives anything else, the glow stays off.
+- The music is decoded ahead, up to 24 s in 4 MB of PSRAM, by a task that runs only when a core is idle. `RESULT sound` says how much still came out of the pictures' time.
+- Messages name the file and what is wrong with it. `host/say.c` draws them all on the PC. Damaged and cut files were tried on the PC for the show, not for the music.
+- Memory in the chip is tight now: 350 KB free at the start, about 60 KB for each core's work, 30 for its lists, 30 or 45 for its strips and 5 for the glow. Look for
+  "went to PSRAM", "No memory for the glow" and "Strips for each core" in the log. With two strips in place of three the glow waits for the copy, a little slower.
+
 ## Lessons for the skill
+
+- A cost model that was fitted to another port gave each scene's mean to 0.8 to 1.3 times. Divide measured by simulated once for each scene after the first badge run, and use that factor for what comes later. Source: SCOUT.md, table. Badge: the first run yes, the use of the factor not yet. Belongs: diagnostics.md.
+- An effect that needs the neighbours of a strip (blur, glow) without a second pass over PSRAM: the two cores start at the two ends of the picture and meet, so each core has both neighbours itself but once. Source: main/draw.c, glowing_strips. Badge: no. Belongs: display.md.
+- An effect that only some scenes can pay for: look at the pictures on both sides of each scene change first. Six of thirteen were no cut, and a switch would have been seen; those fade. Source: main/glow_when.h. Badge: no. Belongs: display.md.
+- Newlib's memcpy goes byte by byte when both ends start at the middle of a word, also when they are equally far from it. Rows of 565 pixels start there half of the time. Source: main/raster.c, copy(). Badge: no (seen in the simulator's profile). Belongs: diagnostics.md.
 
 - Sound and picture together, proven without a person: the app logs "SYNC <show second> on the panel in <us>", a script on the PC reads the microphone and the console with one clock, and find-sound.py's search gives the music's place for each window of 20 s. It gave the place to a few ms. Source: NOTES.md, Builds. Badge: yes. Belongs: audio.md.
 - Pacing by whole refreshes: never let the longest picture decide how long the next ones are held; one of 220 ms cost seven seconds. Source: main/main.c, pace_next. Badge: the fault yes, the repair no. Belongs: display.md.

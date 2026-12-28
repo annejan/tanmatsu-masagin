@@ -10,10 +10,10 @@ code run in a simulator, **[est]** estimated.
 The whole show, at the full 800x480, with smooth edges and its own colours, from our own player and our own software renderer.
 
 - **Speed on the badge** (first run, 2026-12-28, whole show, music heard): 31.5 pictures a second over 474 s, no gap in the sound.
-- **Speed [sim]**: mean 26 ms for a picture on two cores, half of the show under 17 ms (60 pictures a second),
-  nine of ten under 59 ms, worst 119 ms. Scenes 1 to 8, 11, 12, 14 and 16 run at 31 to 60 pictures a second, 9 at 22; scenes 10 and 15 are the problem (13 and 14), then 13 (18).
+- **Speed since then [sim]**: mean 19.5 ms for a picture on two cores (26 before), half of the show under 14 ms, nine of ten under 44 ms, worst 75 ms.
+  20 pictures a second or more is expected everywhere but in the first half of scene 15 (15 a second), the second half of scene 10 (on the edge) and moments of scenes 3 and 13.
 - **Memory**: 7.0 MB for the packed show, 6.1 MB for the music, 6 MB for the edges of a picture, 2.3 MB for three pictures of the
-  panel: 22 of 32 MB. Internal memory: 74 KB of work space for each core [PC, sizes of the structures].
+  panel: 22 of 32 MB. The music that is decoded ahead takes 4 MB more. Internal memory: about 130 KB for each core [PC, sizes of the structures].
 - **Largest risk**: permission, not technique. The shapes, the script and the music are the authors' work and carry no
   licence; the badge app contains them. After that: the simulator is right to about 10 % for another renderer, and says
   nothing about both cores sharing the memory.
@@ -77,46 +77,53 @@ Memory of the content: the `.bsm` models and the script are 26 MB as upstream bu
 ## Speed on the badge [sim]
 
 `host/rv/scenes.sh`: our two files compiled by the badge's compiler for its processor and run in the simulator of
-tanmatsu-descent3 (`tools/rv`), a picture each 2.03 s of the show. The costs, 1.3 cycles for an instruction, 10 for a miss of the first cache and 187 for a line
+tanmatsu-descent3 (`tools/rv`). The costs, 1.3 cycles for an instruction, 10 for a miss of the first cache and 187 for a line
 from PSRAM, are that port's, fitted to its badge runs, where the parts of a picture came out 5 to 11 % from the badge's [port: descent3 NOTES.md].
 "Two cores" is the player, plus half of the rest: the work is in 12 and in 50 parts that either core takes. It does not
-have in it: both cores waiting for the same PSRAM, the sound (14 % of a core for Vorbis [port: supertux NOTES.md, 72fb182]), and copying
+have in it: both cores waiting for the same PSRAM, the sound (7.4 % of a core for Vorbis [measured, first run]), and copying
 the strips to the panel's picture (768,000 bytes by DMA: 5.1 ms beside the drawing, 0.2 ms of a core [port: third-core NOTES.md, 2589f35]).
 
-The last two columns are the badge's, 2026-12-28, whole show, with the pacing of that build (see NOTES.md: it held pictures too long after one slow one); the others are:
-ms for a picture; "a second" is what the mean gives, with a tenth off for sound and memory [est]:
+The first run on the badge (2026-12-28, 2d6dde1, whole show) beside the simulator's figures for that build, and the simulator's for the renderer of 3bb39ee,
+with a picture each 1.01 s. ms for a picture, without the glow. The pictures a second of the first run are with a fault in the pacing (NOTES.md, Builds):
 
-| scene | mean | 9 of 10 | worst | a second | mean on the badge | a second on the badge |
-|---|---|---|---|---|---|---|
-| 1 flute part | 21 | 44 | 46 | 44 | 21 | 30.4 |
-| 2 belly dub | 18 | 32 | 36 | 49 | 17 | 38.4 |
-| 3 mystic dub | 28 | 45 | 55 | 32 | 30 | 17.0 |
-| 4 stalling angle | 16 | 20 | 44 | 57 | 15 | 33.6 |
-| 5 SID revival | 25 | 39 | 41 | 36 | 29 | 24.3 |
-| 6 better land | 9 | 15 | 16 | 60 | 12 | 52.4 |
-| 7 sugar fairy | 20 | 42 | 44 | 45 | 26 | 26.7 |
-| 8 it's all right | 4 | 4 | 15 | 60 | 6 | 57.9 |
-| 9 eternal happiness | 42 | 68 | 69 | 21 | 35 | 21.4 |
-| 10 turbulences | 68 | 84 | 84 | 13 | 62 | 13.9 |
-| 11 au revoir | 14 | 18 | 18 | 60 | 17 | 31.4 |
-| 12 ready steady go | 25 | 55 | 64 | 36 | 19 | 32.9 |
-| 13 evolution | 51 | 64 | 72 | 18 | 59 | 12.7 |
-| 14 alien visit | 12 | 19 | 21 | 60 | 15 | 38.3 |
-| 15 showdown | 63 | 115 | 119 | 14 | 59 | 12.1 |
-| 16 credits | 7 | 5 | 42 | 60 | 7 | 58.7 |
+| scene | first build: simulated mean | mean on the badge | a second on the badge | now: simulated mean | 9 of 10 | worst | glow |
+|---|---|---|---|---|---|---|---|
+| 1 flute part | 21 | 21 | 30.4 | 14 | 31 | 32 |  |
+| 2 belly dub | 18 | 17 | 38.4 | 13 | 23 | 25 | yes |
+| 3 mystic dub | 28 | 30 | 17.0 | 24 | 38 | 67 |  |
+| 4 stalling angle | 16 | 15 | 33.6 | 9 | 13 | 28 | yes |
+| 5 SID revival | 25 | 29 | 24.3 | 17 | 23 | 31 |  |
+| 6 better land | 9 | 12 | 52.4 | 7 | 13 | 13 | yes |
+| 7 sugar fairy | 20 | 26 | 26.7 | 17 | 34 | 36 |  |
+| 8 it's all right | 4 | 6 | 57.9 | 2 | 4 | 13 | yes |
+| 9 eternal happiness | 42 | 35 | 21.4 | 32 | 52 | 53 |  |
+| 10 turbulences | 68 | 62 | 13.9 | 48 | 55 | 56 |  |
+| 11 au revoir | 14 | 17 | 31.4 | 11 | 15 | 19 | yes |
+| 12 ready steady go | 25 | 19 | 32.9 | 21 | 40 | 53 |  |
+| 13 evolution | 51 | 59 | 12.7 | 36 | 43 | 51 |  |
+| 14 alien visit | 12 | 15 | 38.3 | 10 | 16 | 21 | yes |
+| 15 showdown | 63 | 59 | 12.1 | 45 | 72 | 75 |  |
+| 16 credits | 7 | 7 | 58.7 | 5 | 5 | 24 | yes |
 
-The panel shows 60 pictures a second at the most [port: supertux]; pictures are dropped, never time.
+The panel shows 60 pictures a second at the most [port: supertux]; pictures are dropped, never time. A picture stays for whole refreshes of 16.7 ms: 20 a second needs
+49 ms or less, 15 a second 66.
 
-**Problems.** Scene 10 (thin rays, 290,000 rows crossed by edges, all blended by inversion), scene 15 (texts with 3,200 colour triangles over
-colour gradients that fill the picture), scene 13 (270 blended shapes with gradients through a mask). All three are bound by
-instructions, not memory. Gradients and blends of 16 pixels and more already use the vector unit (`main/vec.h`), which took scene 15 from 76 to 63 ms and the
-worst picture from 142 to 119. What is left there is the many short pieces: starting a row of a triangle, single pixels at edges, and in scene 10 the edges themselves.
+**What to expect on the badge** [est: simulated now, times what the first run measured of the simulated mean of that scene, less 4 % because the music is decoded ahead]:
+- 20 a second or more in scenes 1 to 9, 11, 12, 14 and 16. One moment is slower: about 70 ms at 60.4 s in scene 3 (220 ms on the badge in the first run).
+- Scene 10: 20 or more for its first half; the second half (from 281 s) comes out at 48 to 49 ms, on the edge of 20. If it is a millisecond more it shows 15.
+- Scene 13: 20 for most of it. The pictures at 355 and 379 s need 55 ms, and one moment at 354.6 s about 85.
+- Scene 15: 15 a second from 414 to 428 s (55 to 68 ms), 20 and more in the rest. **20 cannot be reached there without giving something up**: 3,700 triangles with
+  a colour for each corner make 100,000 rows of triangles in a picture, of which 36,000 pieces are visible. Colours for every second row only would save about a seventh of the time [est], still not enough for 20.
 
-**Glow.** The original is 3/4 of the picture plus 1/4 of a blurred copy at half size.
-- By the PPA: shrink, blur, enlarge, blend. A full-size blend alone takes 7.2 ms [port: third-core], an enlargement to the whole panel over 20 ms
-  [port: redalert, 640x400 in 23 ms]: 35 to 45 ms for a picture [est], beside the cores. That would halve the smooth scenes.
-- By the cores, inside the strips, from the small copy of the picture before: about 6 ms on two cores in C, 2 to 3 with the vector unit [est].
-  That fits every scene that runs at 40 or more.
+**What made it faster** [sim, both cores]: hidden parts of gradients are not computed (60.4 s: 251 to 67 ms), an edge that two parts of a growing stroke share is left out
+(scene 9: 62 to 52), single channels added by a table (scene 10: 84 to 56), only the columns that a shape touched are looked through, eight pixels at a time for more blends.
+
+**Glow.** The original is 3/4 of the picture plus 1/4 of a copy spread by eight samples three pixels apart along both axes, a bell of 4 pixels.
+`main/glow.c` makes the same from the same picture, not the one before: cells of 4x4 pixels, a filter of five cells, straight lines between them, dither. Against upstream's
+pictures with bloom, 96 of them at 800x480 [PC]: mean difference 7.5 of 255 with it, 9.9 without (upstream's edges are not smoothed at that size, which is most of the rest).
+It costs 9.3 ms for two cores in the simulator, of which about 1.6 for reading the picture back, which the app does not do [est: 6 to 8 on the badge].
+- It is in the scenes that keep 25 pictures a second with it: 2, 4, 6, 8, 11, 14 and 16. The others go without: one of the two is lost, and moving smoothly comes first.
+- It never switches where one can see it: it begins and ends on a plain colour or a cut, and comes or goes in 17 steps over 1.5 s where a scene grows out of the one before (`main/glow_when.h`).
 
 **Motion blur.** Two or more pictures for one. It fits only scenes 8 and 16, and a blur that comes and goes is worse than none: no.
 
