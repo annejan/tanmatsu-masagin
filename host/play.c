@@ -10,7 +10,7 @@ static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
 int main(int c, char **a) {
     if (c < 4) return 1;
     FILE *f = fopen(a[1], "rb"); if (!f) return 1; fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f); void *data = aligned_alloc(16, (n + 15) & ~15); if (fread(data, 1, n, f) != (size_t)n) return 1; fclose(f);
-    show_t *s = show_open(data, n, PANEL_H, PANEL_W); raster_t *r = s ? raster_open(s, 4 << 20) : NULL; if (!r) { puts("cannot open"); return 1; }
+    show_t *s = show_open(data, n, PANEL_H, PANEL_W); raster_t *r = s ? raster_open(s, 6 << 20) : NULL; if (!r) { puts("cannot open"); return 1; }
     show_grid(s, c < 6); raster_work_t *w = malloc(raster_work_size()); raster_work_init(w); static uint16_t fb[PANEL_H * PANEL_W]; int every = atoi(a[3]), first = c > 4 ? atoi(a[4]) : 0; float from = getenv("FROM") ? atof(getenv("FROM")) : 0, to = getenv("TO") ? atof(getenv("TO")) : 1e9;
     struct { double play, geo, strip, worst, edges, pieces, verts, tris, meshes; float at; int n, drop; } sc[17] = {0};
     for (int i = 0; i < 14230; i++) {
