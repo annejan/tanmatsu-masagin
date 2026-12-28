@@ -38,6 +38,7 @@
 #include "freertos/timers.h"
 #include "hal/wdt_hal.h"
 #include "nvs_flash.h"
+#include "glow_when.h"
 #include "panel.h"
 #include "screen.h"
 #include "sound.h"
@@ -52,6 +53,7 @@
 static const char TAG[] = "masagin";
 enum { POOL = 6 << 20, SCENES = 16 };
 #define SCENE_S (64 * 60 / 130.f)
+static int scene_of(float t) { const int k = (int)(t / SCENE_S); return k < 0 ? 0 : k < SCENES ? k : SCENES - 1; }
 static bool card, crashed; static QueueHandle_t events; static TaskHandle_t film;
 #define NOTE(...) do { ESP_LOGI(TAG, __VA_ARGS__); if (TEST) tpk_heartbeat_note(__VA_ARGS__); } while (0)
 
@@ -118,13 +120,13 @@ static void save(const char *name, const uint16_t *p) {     // runs of 16-bit pi
 }
 static void shots(show_t *s, raster_t *r, FILE *f) {
     float t; while (fscanf(f, "%f", &t) == 1) {
-        show_rewind(s); uint16_t *p = panel_buffer(panel_free()); draw_picture(s, r, t - 1 / 30.f, p, NULL); draw_picture(s, r, t, p, NULL);
+        show_rewind(s); draw_glow(glow_when(t)); uint16_t *p = panel_buffer(panel_free()); draw_picture(s, r, t - 1 / 30.f, p, NULL); draw_picture(s, r, t, p, NULL);
         esp_cache_msync(p, PANEL_W * PANEL_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C); char name[48]; snprintf(name, sizeof name, OWN "/shot-%05d.rle", (int)(t * 100 + .5f)); save(name, p); tpk_crashlog_progress(); NOTE("SHOT %s", name);
     }
 }
 static void bench(show_t *s, raster_t *r, FILE *f) {        // each time: ten pictures from there on, copied by the DMA and by the cores
     float t; while (fscanf(f, "%f", &t) == 1) for (int cpu = 0; cpu < 2; cpu++) {
-        draw_by_cpu(cpu); show_rewind(s); uint32_t v[4] = {0}; draw_us_t u = {0};
+        draw_by_cpu(cpu); show_rewind(s); draw_glow(glow_when(t)); uint32_t v[4] = {0}; draw_us_t u = {0};
         for (int i = 0; i < 12; i++) { const int k = panel_free(); const int64_t a = esp_timer_get_time(); draw_picture(s, r, t + (float)i / 30, panel_buffer(k), &u); const uint32_t all = (uint32_t)(esp_timer_get_time() - a); panel_show(k, 0); if (i > 1) { v[0] += all; v[1] += u.play; v[2] += u.geometry; v[3] += u.strips; } tpk_crashlog_progress(); }
         NOTE("BENCH %6.2f s %s: %6.2f ms = play %5.2f + geometry %5.2f + strips %6.2f; %u edges, %u pieces, %u dropped", (double)t, cpu ? "cpu" : "dma", v[0] / 1e4, v[1] / 1e4, v[2] / 1e4, v[3] / 1e4, (unsigned)u.work.edges, (unsigned)u.work.pieces, (unsigned)u.work.dropped);
     }
@@ -182,8 +184,8 @@ static void film_task(void *arg) {
         keys(); const int i = panel_free(); uint32_t want = last + (uint32_t)hold; const uint32_t c = panel_refreshes(); if ((int32_t)(want - c) < 2) want = c + 2;
         float t = sound_time(panel_time(want)); if (t >= end) break;
         if (t < 0) t = 0;
-        const int64_t a = esp_timer_get_time(); draw_us_t u; draw_picture(s, r, t, panel_buffer(i), &u); const uint32_t us = (uint32_t)(esp_timer_get_time() - a);
-        const uint32_t got = panel_show(i, want); int k = (int)(t / SCENE_S); if (k >= SCENES) k = SCENES - 1;
+        int k = scene_of(t); draw_glow(glow_when(t)); const int64_t a = esp_timer_get_time(); draw_us_t u; draw_picture(s, r, t, panel_buffer(i), &u); const uint32_t us = (uint32_t)(esp_timer_get_time() - a);
+        const uint32_t got = panel_show(i, want);
         const bool behind = got != want && pictures > 3; sum[k].n++; sum[k].us += us; sum[k].play += u.play; sum[k].geometry += u.geometry; sum[k].strips += u.strips; sum[k].late += behind; sum[k].refreshes += got - last; sum[k].dropped += u.work.dropped; if (us > sum[k].worst) sum[k].worst = us;
         late += behind; last = got; pictures++; second++; second_us += us; hold = pace_next(us); tpk_heartbeat_frame();
 #if TEST
