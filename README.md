@@ -29,8 +29,8 @@ tools/fetch.sh
 ```
 
 It gets commit `f034514` of https://github.com/paniq/masagin, builds the shapes with that repository's own tools, and packs them: `work/loader.dat`,
-`work/masagin.dat` and `work/masagin.ogg`, 13 MB together. That takes some minutes.
-At the end it says whether they are
+`work/masagin.dat` and `work/masagin.ogg`, 13 MB together. That takes about 4 minutes on one core of a laptop,
+and it uses all cores that it finds. Most of that time it says nothing. At the end it says whether they are
 the same files as those that ran on the badge.
 
 **2. Copy the three files to the folder `masagin` on the SD card.** With a card reader, or over USB as below.

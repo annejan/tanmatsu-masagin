@@ -92,7 +92,7 @@ With somebody at the badge: the normal build. Sound and picture together, Esc, t
 launcher by itself at the end. No fault was noticed. The normal build of 7165d71 is installed since; the RELEASE build has not run on a badge.
 
 **2026-12-28, for 0.1.0**: `tools/fetch.sh` also needs PyOpenGL and GLU, which the README did not say; it stopped with 97 failures on a clean Ubuntu 24.04. It asks for them first now,
-and compares its three files with the ones that ran on the badge.
+and compares its three files with the ones that ran on the badge. In the container, with only the README's packages: 216 s on one core that it shared, and the same three files.
 
 ## Lessons for the skill
 

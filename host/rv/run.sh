@@ -1,10 +1,10 @@
 #!/bin/bash
 # SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
 # SPDX-License-Identifier: MIT
-# run.sh TIME...: what those pictures cost on the badge, by the counts of the simulator in ~/Projects/tanmatsu-descent3/tools/rv
+# run.sh TIME...: what those pictures cost on the badge, by the counts of the simulator of tanmatsu-descent3 (tools/rv/rvsim.c, beside this folder or in RVSIM)
 # (its costs are fitted to that port's badge runs: 1.3 cycles for an instruction, 10 for a miss of the first cache, 187 for a line from PSRAM).
 # FN=1: also instructions by function, for all pictures together.
-cd "$(dirname "$0")/../.." || exit 1; o=$PWD/work/rv; mkdir -p "$o"; sim=~/Projects/tanmatsu-descent3/tools/rv/rvsim.c
+cd "$(dirname "$0")/../.." || exit 1; o=$PWD/work/rv; mkdir -p "$o"; sim=${RVSIM:-$PWD/../tanmatsu-descent3/tools/rv/rvsim.c}
 bin=$(ls -d ~/.espressif/tools/riscv32-esp-elf/esp-15*/riscv32-esp-elf/bin | tail -1)/riscv32-esp-elf-
 # the instruction fclass.s is missing there
 [ "$o/rvsim" -nt $sim ] || { sed 's|^        case 0x70:|        case 0x70: if (rm == 1) { uint32_t v = f[r1].u, e = v >> 23 \& 255, m = v \& 0x7fffff, n = v >> 31; x[rd ? rd : 32] = e == 255 ? (m ? (m >> 22 ? 512 : 256) : n ? 1 : 128) : e ? (n ? 2 : 64) : m ? (n ? 4 : 32) : n ? 8 : 16; return; }|' $sim > "$o/rvsim.c"; gcc -w -O2 -fno-strict-aliasing -o "$o/rvsim" "$o/rvsim.c" -lm; } || exit 1
