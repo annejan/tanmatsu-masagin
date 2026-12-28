@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
 # SPDX-License-Identifier: MIT
 # fetch.sh: gets the show at the commit that this port was written against, builds its content with its own tools, and
-# packs it for the badge into work/. Neither the show nor its source is part of this repository. Needs git, make and
+# packs it for the badge into work/. The releases have the same three files. Needs git, make and
 # python3 with numpy and PyOpenGL (with the GLU library, which cuts the shapes into triangles; no screen or GPU is used).
 set -e
 cd "$(dirname "$0")/.."; at=f034514d672500d8c7018c4fa3cb98b9a2e1e1bb

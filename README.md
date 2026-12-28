@@ -1,6 +1,7 @@
 # Masagin, on the Tanmatsu
 
 [Masagin](https://github.com/paniq/masagin) is a demo by **Neuro** and **Farbrausch** from 2008, the invitation to NVScene.
+It is [on Pouët](https://www.pouet.net/prod.php?which=50131).
 **Leonard Ritter** ported it to Linux and Vulkan in 2026. This is the same show on the Tanmatsu badge: an ESP32-P4 with two cores
 at 360 MHz and no GPU. All sixteen scenes, the whole music, and the makers' own credits; nothing of ours is added to it.
 
@@ -12,11 +13,13 @@ Esc or the power button leaves, the volume keys work, and headphones do too.
 
 ## Get it on the badge
 
-The app and the show are two things. The app is in the [releases](https://github.com/annejan/tanmatsu-masagin/releases) as
-`masagin-tanmatsu.bin`. The show is not: it is its authors' work, and a script on your PC makes its three files from Leonard Ritter's
-repository. The script was tried on Ubuntu 24.04 and on openSUSE; not on a Mac or on Windows.
+The easy way: install Masagin from the app repository in the badge's launcher, on the SD card. The show comes with it.
 
-**1. The show's files.** Needs git, make and python3 with numpy, PyOpenGL and the GLU library. On Debian and Ubuntu:
+By hand: the [releases](https://github.com/annejan/tanmatsu-masagin/releases) have the app, `masagin-tanmatsu.bin`, and the three files of
+the show, `loader.dat`, `masagin.dat` and `masagin.ogg`, 13 MB together.
+
+**1. The show's files.** Download the three into a folder `work`. Or make them yourself, from Leonard Ritter's repository. The script for that
+was tried on Ubuntu 24.04 and on openSUSE; not on a Mac or on Windows. It needs git, make and python3 with numpy, PyOpenGL and the GLU library. On Debian and Ubuntu:
 
 ```
 sudo apt install git make python3-numpy python3-opengl libglu1-mesa
@@ -79,7 +82,9 @@ Leonard Ritter is paniq.
 
 ## Whose work this is
 
-The show is by its authors, and so are the shapes, the script and the music. They are not in this repository, and no licence comes with them.
+The show is by its authors, and so are the shapes, the script and the music. paniq and faith, who made
+music, code and graphics of it, told Anne Jan Brouwer in 2026 that it is public domain and may be released with this port, with credit and links.
+If you pass it on, keep those with it: the names above, [Masagin on Pouët](https://www.pouet.net/prod.php?which=50131) and [Leonard Ritter's repository](https://github.com/paniq/masagin).
 The player and the renderer here are new and under the MIT licence; no source file of the original is in them. They do follow what the original does, step
 by step, and that was learned by reading it. The icons are cut out of a picture of the show.
 LICENSE has the rest: stb_vorbis (public domain), unscii-16 (CC0-1.0), tanmatsu-port-kit (MIT), and what comes with ESP-IDF.

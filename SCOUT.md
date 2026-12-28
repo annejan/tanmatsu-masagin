@@ -17,7 +17,7 @@ The whole show, at the full 800x480, with smooth edges and its own colours, from
 - **Memory**: 7.0 MB for the packed show, 6.1 MB for the music, 6 MB for the edges of a picture, 2.3 MB for three pictures of the
   panel: 22 of 32 MB. The music that is decoded ahead takes 4 MB more. Internal memory: about 130 KB for each core [PC, sizes of the structures].
 - **Largest risk**: permission, not technique. The shapes, the script and the music are the authors' work and carry no
-  licence; the app cannot do without them. After that: the simulator is right to about 10 % for another renderer, and says
+  licence; the app cannot do without them (settled for 0.1.1, see "Whose work is in it"). After that: the simulator is right to about 10 % for another renderer, and says
   nothing about both cores sharing the memory.
 - **First three steps**: (1) this renderer on the badge with the clock of the sound and a log of the time for each scene;
   (2) scenes 10, 15 and 13 faster, by the numbers of that run; (3) glow where time is left.
@@ -175,7 +175,7 @@ farbrausch/fr_public has altona_wz4 under a BSD licence. That is a later Altona,
 
 **What the badge needs of theirs, and what is ours:**
 - none of the files above that say "all rights reserved": no Altona, no msglib, no line of Dierk Ohlerich's or .th's code;
-- the show itself: all shapes, the script and the music, in packed form. They belong to the authors at Neuro and Farbrausch. They are not in this repository and not in its releases;
+- the show itself: all shapes, the script and the music, in packed form. Made by the authors at Neuro and Farbrausch. They are not in this repository; the releases have them from 0.1.1 on;
 - `stb_vorbis` v1.25 (MIT or public domain), from its own source, not upstream's `stb_vorbis.inl`;
 - three icons, cut out of a picture of the show;
 - `loader.dat`, the show's own loading bar, packed like the rest.
@@ -183,5 +183,5 @@ farbrausch/fr_public has altona_wz4 under a BSD licence. That is a later Altona,
 The player was not written blind: msglib and Leonard Ritter's tools were read to learn what each operation does, and the format
 of the files. No code was copied. The packer runs upstream's own tools on the PC; they are fetched, not included.
 
-No licence was given for the show. So this repository holds only our own files and three icons cut out of a picture of it, and everybody makes the show's
-files from Leonard Ritter's repository with `tools/fetch.sh`.
+For 0.1.0 no licence was given for the show, and the release held the player only. Then paniq and faith, who made
+music, code and graphics of it, told Anne Jan Brouwer that it is public domain and may be released with the port, with credit and links. From 0.1.1 on its three files are in the releases and in the app repository.

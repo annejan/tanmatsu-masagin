@@ -94,6 +94,9 @@ launcher by itself at the end. No fault was noticed. The normal build of 477b24f
 **2026-12-28, for 0.1.0**: `tools/fetch.sh` also needs PyOpenGL and GLU, which the README did not say; it stopped with 97 failures on a clean Ubuntu 24.04. It asks for them first now,
 and compares its three files with the ones that ran on the badge. In the container, with only the README's packages: 216 s on one core that it shared, and the same three files.
 
+**2026-12-28, for 0.1.1**: the show's three files are in the release and in the app repository, on the word of paniq and faith (LICENSE, part 1). They are added by hand from
+`work/`, after a check against the sums in `tools/fetch.sh`. In the app only the message about a missing file changed. Built, and the message drawn on the PC; not run on a badge.
+
 ## Lessons for the skill
 
 - A cost model that was fitted to another port gave each scene's mean to 0.8 to 1.3 times. Divide measured by simulated once for each scene after the first badge run, and use that factor for what comes later. Source: SCOUT.md, table. Badge: the first run yes, the use of the factor not yet. Belongs: diagnostics.md.

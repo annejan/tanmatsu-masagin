@@ -37,8 +37,8 @@ jobs:
         shell: bash
         run: |
           git config --global --add safe.directory '*'
-          # The app only. The show's files are not in the repository and must
-          # not get into a release: tools/fetch.sh makes them on a PC.
+          # The app only. The show's three files are added to the release by
+          # hand, from a PC where tools/fetch.sh said that they are the same.
           make build DEVICE=tanmatsu RELEASE=1 IDF_PATH="$IDF_PATH" IDF_SOURCE="$IDF_PATH/export.sh"
           cp build/tanmatsu-release/application.bin masagin-tanmatsu.bin
           cp build/tanmatsu-release/application.elf masagin-tanmatsu.elf
