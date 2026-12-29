@@ -192,45 +192,51 @@ static inline void vec_shade(uint16_t *p, int lead, int n, const vec_shade_t *k,
 #undef EIGHT
 #undef KEEP
 }
+// Eight pixels: q0 what is there, q1 the colours to add; q0 is the sum. TURN: something to do in between
+#define ADD_8(TURN) "esp.vldbc.16.ip q6, %[t], 2\n esp.vldbc.16.ip q7, %[t], 2\n esp.xorq q2, q0, q6\n" \
+    "esp.andq q4, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q5, q2, q7\n esp.vadd.u16 q4, q4, q6\n esp.andq q4, q4, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmin.u16 q3, q4, q5\n" \
+    "esp.andq q4, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q5, q2, q7\n esp.vadd.u16 q4, q4, q6\n esp.andq q4, q4, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmin.u16 q4, q4, q5\n esp.orq q3, q3, q4\n" \
+    "esp.andq q4, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q5, q2, q7\n esp.vadd.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], -20\n esp.vmul.u16 q4, q4, q6\n " TURN "esp.vmin.u16 q4, q4, q5\n esp.orq q3, q3, q4\n" \
+    "esp.vadd.u16 q0, q0, q3\n"
 static inline void vec_add(uint16_t *p, const uint16_t *c, int n, const vec_add_t *k) {
     const uint16_t *t = k->t; uint16_t *o = p;
     __asm__ volatile("esp.movx.w.sar %[sar]\n"
-        "1: esp.vld.128.ip q0, %[p], 16\n esp.vld.128.ip q1, %[c], 16\n esp.vldbc.16.ip q6, %[t], 2\n esp.vldbc.16.ip q7, %[t], 2\n esp.xorq q2, q0, q6\n"
-        "esp.andq q4, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q5, q2, q7\n esp.vadd.u16 q4, q4, q6\n esp.andq q4, q4, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmin.u16 q3, q4, q5\n"
-        "esp.andq q4, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q5, q2, q7\n esp.vadd.u16 q4, q4, q6\n esp.andq q4, q4, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmin.u16 q4, q4, q5\n esp.orq q3, q3, q4\n"
-        "esp.andq q4, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q5, q2, q7\n esp.vadd.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], -20\n esp.vmul.u16 q4, q4, q6\n addi %[n], %[n], -1\n esp.vmin.u16 q4, q4, q5\n esp.orq q3, q3, q4\n"
-        "esp.vadd.u16 q0, q0, q3\n esp.vst.128.ip q0, %[o], 16\n bnez %[n], 1b\n"
+        "1: esp.vld.128.ip q0, %[p], 16\n esp.vld.128.ip q1, %[c], 16\n " ADD_8("addi %[n], %[n], -1\n ") "esp.vst.128.ip q0, %[o], 16\n bnez %[n], 1b\n"
         : [p] "+cr"(p), [o] "+cr"(o), [c] "+cr"(c), [t] "+cr"(t), [n] "+r"(n) : [sar] "cr"(6) : "memory");
 }
 static inline void vec_add_part(uint16_t *p, const uint16_t *c, int x, int n, const vec_add_t *k) {
-    // the blocks at both ends from a copy of their colours where what is outside is black
-    uint16_t t[8] __attribute__((aligned(16))); p += x & ~7; c += x & ~7; x &= 7; int blocks = (x + n + 7) >> 3; const uint16_t *from = vec_from[x], *until = vec_until[(x + n) & 7];
-#define ENDS(M1, M2) { const uint16_t *a = c, *m = M1, *l = M2; uint16_t *o = t; __asm__ volatile("esp.vld.128.ip q0, %[a], 0\n esp.vld.128.ip q1, %[m], 0\n esp.vld.128.ip q2, %[l], 0\n esp.andq q0, q0, q1\n esp.andq q0, q0, q2\n esp.vst.128.ip q0, %[o], 0\n" : [a] "+cr"(a), [m] "+cr"(m), [l] "+cr"(l), [o] "+cr"(o) : : "memory"); vec_add(p, t, 1, k); }
+    // the blocks at both ends: their colours are black outside of the part, and stay in a register (stored and loaded again they came back old now and then, see SUM_IN)
+    p += x & ~7; c += x & ~7; x &= 7; int blocks = (x + n + 7) >> 3; const uint16_t *from = vec_from[x], *until = vec_until[(x + n) & 7];
+#define ENDS(M1, M2) { const uint16_t *a = c, *m = M1, *l = M2, *t = k->t; __asm__ volatile("esp.movx.w.sar %[sar]\n esp.vld.128.ip q0, %[p], 0\n esp.vld.128.ip q1, %[a], 0\n esp.vld.128.ip q2, %[m], 0\n esp.vld.128.ip q3, %[l], 0\n esp.andq q1, q1, q2\n esp.andq q1, q1, q3\n " ADD_8("") "esp.vst.128.ip q0, %[p], 0\n" : [t] "+cr"(t) : [p] "cr"(p), [a] "cr"(a), [m] "cr"(m), [l] "cr"(l), [sar] "cr"(6) : "memory"); }
     if (blocks == 1) { ENDS(from, until) return; }
     if (x) { ENDS(from, from) p += 8; c += 8; blocks--; }
     const bool tail = (x + n) & 7; blocks -= tail; if (blocks) { vec_add(p, c, blocks, k); p += blocks * 8; c += blocks * 8; }
     if (tail) ENDS(until, until)
 #undef ENDS
 }
+#undef ADD_8
+// Eight pixels: q0 what is there, q1 the colours; q3 is the product
+#define MUL_8(TURN) "esp.vldbc.16.ip q7, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q4, q1, q7\n esp.andq q3, q0, q7\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q3, q3, q4\n esp.vadd.u16 q3, q3, q6\n esp.andq q3, q3, q7\n" \
+    "esp.vldbc.16.ip q7, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q4, q1, q7\n esp.andq q5, q0, q7\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q5, q5, q4\n esp.vadd.u16 q5, q5, q6\n esp.andq q5, q5, q7\n esp.orq q3, q3, q5\n" \
+    "esp.vldbc.16.ip q7, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q4, q1, q7\n esp.andq q5, q0, q7\n esp.vmul.u16 q4, q4, q6\n esp.vmul.u16 q5, q5, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q5, q5, q4\n esp.vadd.u16 q5, q5, q6\n esp.vldbc.16.ip q6, %[t], -18\n " TURN "esp.vmul.u16 q5, q5, q6\n" \
+    "esp.orq q3, q3, q5\n"
+static const uint16_t vec_mul_table[10] = {0xf800, 66, 1024, 0x7e0, 2080, 16, 0x1f, 65535, 8, 132};
 static inline void vec_mul(uint16_t *p, const uint16_t *c, int n) {
-    static const uint16_t table[10] = {0xf800, 66, 1024, 0x7e0, 2080, 16, 0x1f, 65535, 8, 132}; const uint16_t *t = table; uint16_t *o = p;
+    const uint16_t *t = vec_mul_table; uint16_t *o = p;
     __asm__ volatile("esp.movx.w.sar %[sar]\n"
-        "1: esp.vld.128.ip q0, %[p], 16\n esp.vld.128.ip q1, %[c], 16\n esp.vldbc.16.ip q7, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q4, q1, q7\n esp.andq q3, q0, q7\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q3, q3, q4\n esp.vadd.u16 q3, q3, q6\n esp.andq q3, q3, q7\n"
-        "esp.vldbc.16.ip q7, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q4, q1, q7\n esp.andq q5, q0, q7\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q5, q5, q4\n esp.vadd.u16 q5, q5, q6\n esp.andq q5, q5, q7\n esp.orq q3, q3, q5\n"
-        "esp.vldbc.16.ip q7, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q4, q1, q7\n esp.andq q5, q0, q7\n esp.vmul.u16 q4, q4, q6\n esp.vmul.u16 q5, q5, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q5, q5, q4\n esp.vadd.u16 q5, q5, q6\n esp.vldbc.16.ip q6, %[t], -18\n addi %[n], %[n], -1\n esp.vmul.u16 q5, q5, q6\n"
-        "esp.orq q3, q3, q5\n esp.vst.128.ip q3, %[o], 16\n bnez %[n], 1b\n"
+        "1: esp.vld.128.ip q0, %[p], 16\n esp.vld.128.ip q1, %[c], 16\n " MUL_8("addi %[n], %[n], -1\n ") "esp.vst.128.ip q3, %[o], 16\n bnez %[n], 1b\n"
         : [p] "+cr"(p), [o] "+cr"(o), [c] "+cr"(c), [t] "+cr"(t), [n] "+r"(n) : [sar] "cr"(11) : "memory");
 }
-static inline void vec_mul_part(uint16_t *p, const uint16_t *c, int x, int n) {      // the blocks at both ends come back as they were outside the part
-    p += x & ~7; c += x & ~7; x &= 7; int blocks = (x + n + 7) >> 3; const uint16_t *from = vec_from[x], *until = vec_until[(x + n) & 7]; uint16_t t[8] __attribute__((aligned(16)));
-#define ENDS(M1, M2) { __asm__ volatile("esp.vld.128.ip q0, %[p], 0\n esp.vst.128.ip q0, %[t], 0\n" : : [p] "cr"(p), [t] "cr"(t) : "memory"); vec_mul(t, c, 1); \
-        __asm__ volatile("esp.vld.128.ip q0, %[p], 0\n esp.vld.128.ip q1, %[t], 0\n esp.vld.128.ip q2, %[m], 0\n esp.vld.128.ip q3, %[l], 0\n esp.xorq q1, q1, q0\n esp.andq q1, q1, q2\n esp.andq q1, q1, q3\n esp.xorq q1, q1, q0\n esp.vst.128.ip q1, %[p], 0\n" : : [p] "cr"(p), [t] "cr"(t), [m] "cr"(M1), [l] "cr"(M2) : "memory"); }
+static inline void vec_mul_part(uint16_t *p, const uint16_t *c, int x, int n) {      // the blocks at both ends stay as they were outside of the part; nothing of them is stored in between
+    p += x & ~7; c += x & ~7; x &= 7; int blocks = (x + n + 7) >> 3; const uint16_t *from = vec_from[x], *until = vec_until[(x + n) & 7];
+#define ENDS(M1, M2) { const uint16_t *m = M1, *l = M2, *t = vec_mul_table; __asm__ volatile("esp.movx.w.sar %[sar]\n esp.vld.128.ip q0, %[p], 0\n esp.vld.128.ip q1, %[c], 0\n " MUL_8("") "esp.vld.128.ip q1, %[m], 0\n esp.vld.128.ip q2, %[l], 0\n esp.xorq q3, q3, q0\n esp.andq q3, q3, q1\n esp.andq q3, q3, q2\n esp.xorq q3, q3, q0\n esp.vst.128.ip q3, %[p], 0\n" : [t] "+cr"(t) : [p] "cr"(p), [c] "cr"(c), [m] "cr"(m), [l] "cr"(l), [sar] "cr"(11) : "memory"); }
     if (blocks == 1) { ENDS(from, until) return; }
     if (x) { ENDS(from, from) p += 8; c += 8; blocks--; }
     const bool tail = (x + n) & 7; blocks -= tail; if (blocks) { vec_mul(p, c, blocks); p += blocks * 8; c += blocks * 8; }
     if (tail) ENDS(until, until)
 #undef ENDS
 }
+#undef MUL_8
 static inline void vec_flip(uint16_t *p, uint16_t *c, int n) {
     static const uint16_t table[10] = {256, 0xffff, 0xf800, 1024, 0x7e0, 16, 0x1f, 8192, 16, 8}; const uint16_t *t = table; uint16_t *o = p;
     __asm__ volatile("esp.movx.w.sar %[sar]\n"
@@ -264,7 +270,7 @@ static inline uint32_t vec_rnd(uint32_t *s) { *s = *s * 1664525 + 1013904223; re
 // Amounts for the functions that pass over empty blocks: of each eight none, a single one as at an edge, or all.
 static inline uint32_t vec_amounts(uint16_t *c, uint32_t s) { for (int j = 0; j < 64; j += 8) { const uint32_t how = vec_rnd(&s); for (uint32_t i = 0; i < 8; i++) c[j + (int)i] = (uint16_t)((how & 3) > 1 ? vec_rnd(&s) % 65 : (how & 3) == 1 && i == (how >> 2 & 7) ? 1 + (how >> 5) % 64 : 0); } return s; }
 // The badge's test (draw.c) calls this with 8 rounds and another s each time: what a round tries comes from the random numbers, and from i only what goes round within 8.
-enum { VEC_BLEND, VEC_MIX, VEC_ADD, VEC_ADD_PART, VEC_FILL, VEC_MUL, VEC_MUL_PART, VEC_FLIP, VEC_COVER, VEC_TURN, VEC_SHADE, VEC_MIX_BY, VEC_ADD_BY, VEC_AREA, VEC_WAYS };
+enum { VEC_BLEND, VEC_MIX, VEC_ADD, VEC_ADD_PART, VEC_FILL, VEC_MUL, VEC_MUL_PART, VEC_FLIP, VEC_COVER, VEC_TURN, VEC_SHADE, VEC_MIX_BY, VEC_ADD_BY, VEC_AREA, VEC_ADD_TWO, VEC_WAYS };
 static inline void vec_test_each(uint16_t *a, uint16_t *b, uint32_t s, int rounds, uint32_t *by) {      // a, b: places for 64 pixels, on multiples of 16 bytes. by: for each function how often it was wrong
 #define RND vec_rnd(&s)
 #define SAME(a, b, k) { bool bad = false; for (int j = 0; j < 64; j++) if (a[j] != b[j]) { bad = true; a[j] = b[j]; } by[k] += bad; }
@@ -275,7 +281,9 @@ static inline void vec_test_each(uint16_t *a, uint16_t *b, uint32_t s, int round
         for (int j = 0; j < 64; j++) c[j] = (uint16_t)RND;
         const vec_mix_t x = vec_mix_make(RND % 65); vec_mix(a, c, n, &x); vec_mix_c(b, c, n, &x); SAME(a, b, VEC_MIX)
         const vec_add_t y = vec_add_make(RND % 65); vec_add(a, c, n, &y); vec_add_c(b, c, n, &y); SAME(a, b, VEC_ADD)
-        { const int x0 = (int)(RND % 63), n0 = 1 + (int)(RND % (uint32_t)(64 - x0)); vec_add_part(a, c, x0, n0, &y); vec_add_part_c(b, c, x0, n0, &y); SAME(a, b, VEC_ADD_PART) }
+        { const int x0 = (int)(RND % 63), n0 = 1 + (int)(RND % (uint32_t)(64 - x0)); vec_add_part(a, c, x0, n0, &y); vec_add_part_c(b, c, x0, n0, &y); SAME(a, b, VEC_ADD_PART)
+          // two runs in one row, where the second begins in the block that the first one ends in
+          const vec_add_t y2 = vec_add_make(RND % 65); const int x1 = 1 + (int)(RND % 61), n1 = 1 + (int)(RND % (uint32_t)(63 - x1)); vec_add_part(a, c, 0, x1, &y); vec_add_part(a, c, x1, n1, &y2); vec_add_part_c(b, c, 0, x1, &y); vec_add_part_c(b, c, x1, n1, &y2); SAME(a, b, VEC_ADD_TWO) }
         { const uint16_t o = (uint16_t)RND; vec_fill(a, n, o); vec_fill_c(b, n, o); } SAME(a, b, VEC_FILL)
         for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
         vec_mul(a, c, n); vec_mul_c(b, c, n); SAME(a, b, VEC_MUL)
