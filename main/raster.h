@@ -15,7 +15,7 @@ typedef struct raster_work raster_work_t;   // what one core needs while it draw
 
 typedef struct { uint32_t edges, pieces, dropped, triangles, vertices, meshes; } raster_stats_t;
 
-raster_t *raster_open(const show_t *, uint32_t pool_bytes);     // the pool holds the edges of one picture
+raster_t *raster_open(const show_t *, uint32_t pool_bytes);     // the pool holds the edges of one picture. Joins the show's shaded triangles into larger areas: 1.2 s on the badge for the whole show
 void raster_close(raster_t *);
 uint32_t raster_work_size(void);
 uint32_t raster_more_size(void);                       // a second piece for each core, so that neither is too large for the memory in the chip

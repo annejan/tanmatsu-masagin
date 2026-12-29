@@ -28,14 +28,17 @@
 #define NEAR .125f                      // what is nearer than this is not drawn, as in the original
 enum { BLOCK = 32768, WORDS = (VIEW_W + 2 + 31) / 32, PIECES = 31, MAX_CMDS = 1024, MASK_W = (VIEW_W + 3) & ~3, SEEN = 12, LIST = 3584,
     LEAD = 7, ACROSS = (LEAD + VIEW_W + 2 + 7) & ~7,     // the sums of a row begin LEAD cells early: then they lie on 16 bytes where the pixels do
-    DENSE = 48 };                                       // so many pieces of a shape in a strip: no marks, all columns by eight
+    DENSE = 48,                                         // so many pieces of a shape in a strip: no marks, all columns by eight
+    HULL = 24 };                                        // so many corners of a patch at the most
 
 
 typedef struct { uint16_t c0, c1, r0, r1; } piece_t;     // columns in 1/128, rows in 1/256 from the top of the strip; r0 > r1 is an edge that goes up. r0 == r1 starts a command: c0 is its number, c1 how many pieces it has here
 typedef struct chunk { struct chunk *next; uint32_t count; piece_t p[PIECES]; } chunk_t;
-typedef struct { float r[3], c[3], k01, k02, k12, base[4], dr[4], dc[4]; int32_t step[3]; bool easy; } tri_t;      // a shaded triangle, corners by row: red, blue in 1/2048 of 31, green in 1/65536 of 63, alpha in 1/256 of 64: base + dr * row + dc * column
-typedef struct tref { struct tref *next; const tri_t *t; } tref_t;
-typedef struct speck { struct speck *next; uint16_t col, color; uint8_t cols, row, rows, veil; } speck_t;       // a shaded triangle under two pixels in size with no pixel's middle in it: where it is in the strip, and its colour
+typedef struct { float until, n, k; } side_t;            // one side of an area: its column is n + k * row, for the rows before until
+typedef struct { float base[4], dr[4], dc[4], top, bottom; int32_t step[3]; int16_t from, to; uint8_t left, one; bool easy, alike; side_t side[]; } area_t;      // a convex area of one plane of colour. Red, blue in 1/2048 of 31, green in 1/65536 of 63, alpha in 1/256 of 64: base + dr * row + dc * column. from, to: the rows whose middle it has; the sides on the left, then the others, each from the top down. one: the only channel that changes along a row, or 3; alike: the rows of a strip are the same but for the dither, to 1/512 of a level
+typedef struct tref { struct tref *next; const area_t *t; } tref_t;
+typedef struct { float x[3], y[3], one[3]; uint32_t corner, corners; } patch_t;      // triangles of a shape beside each other with one plane of colour, as one convex outline: red, green, blue, 0 to 255, are one at the first corner, and x and y are what they change by
+typedef struct speck { struct speck *next; uint16_t col, color; uint8_t cols, row, rows, veil; } speck_t;       // a shaded area under two pixels in size with no pixel's middle in it: where it is in the strip, and its colour
 
 enum { K_FLAT, K_TABLE, K_SHADED };
 typedef struct {
@@ -51,7 +54,7 @@ typedef struct { raster_t *q; uint8_t *mem, *end; chunk_t *first[STRIPS], *last[
 
 struct raster {
     uint8_t *pool; uint32_t size; atomic_uint used;     // the parts take blocks of it
-    const show_t *show; const uint32_t *loop; const show_point_t *point; const uint16_t *tri; const show_vertex_t *vertex;
+    const show_t *show; const uint32_t *loop; const show_point_t *point; const uint16_t *tri; const show_vertex_t *vertex; const show_mesh_t *mesh; patch_t *patch; show_point_t *hull; uint32_t *patch_of;      // patches of mesh i: from patch_of[i] to patch_of[i + 1]
     const show_draw_t *draw; int draws; uint16_t bg; part_t part[RASTER_PARTS]; cmd_t cmd[MAX_CMDS];
 };
 // a strip where shaded shapes have others on top: first all runs in a list, then what stays visible, then the pixels
@@ -194,9 +197,9 @@ static int half(const gv_t *in, int n, gv_t *out, bool second) {        // keeps
     return k;
 }
 // Two parts of a stroke that lie side by side have an edge in common, once up and once down: both are left out.
-typedef struct { int n; uint32_t gone; float c[8], r[8]; } side_t;
-static void sides(sink_t *s, const side_t *a) { for (int j = 0; j < a->n; j++) if (!(a->gone >> j & 1)) { const int l = j + 1 == a->n ? 0 : j + 1; edge(s, a->c[j], a->r[j], a->c[l], a->r[l]); } }
-static void common(side_t *a, side_t *b) {
+typedef struct { int n; uint32_t gone; float c[8], r[8]; } part_of_stroke_t;
+static void sides(sink_t *s, const part_of_stroke_t *a) { for (int j = 0; j < a->n; j++) if (!(a->gone >> j & 1)) { const int l = j + 1 == a->n ? 0 : j + 1; edge(s, a->c[j], a->r[j], a->c[l], a->r[l]); } }
+static void common(part_of_stroke_t *a, part_of_stroke_t *b) {
     for (int j = 0; j < a->n; j++) for (int i = 0; i < b->n; i++) {
         const int l = i + 1 == b->n ? 0 : i + 1; if (a->c[j] != b->c[l] || a->r[j] != b->r[l]) continue;
         const int k = j + 1 == a->n ? 0 : j + 1; if (a->c[k] == b->c[i] && a->r[k] == b->r[i]) { a->gone |= 1u << j; b->gone |= 1u << i; return; }
@@ -209,7 +212,7 @@ static inline bool all_out(const stroke_t *a, const stroke_t *b, const stroke_t 
 // A stroke that grows: of each triangle only the part that the stroke has reached (the original does this with a texture).
 static void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h, const float *g) {
     const uint16_t *t = q->tri + m->triangle * 3; const show_vertex_t *v = q->vertex + m->vertex; pen_t pen = {.s = s}; p->st.triangles += m->triangles;
-    side_t two[2], *last = &two[0], *now = &two[1]; last->n = 0;
+    part_of_stroke_t two[2], *last = &two[0], *now = &two[1]; last->n = 0;
     stroke_t kept[16], spare[3]; for (int j = 0; j < 16; j++) kept[j].number = -1;      // triangles beside each other share corners: the last ones, by their number
     for (uint32_t i = 0; i < m->triangles; i++, t += 3) {
         const stroke_t *z[3] = {NULL};
@@ -227,13 +230,13 @@ static void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, con
         const bool in = z[0]->g.u > 0 && z[1]->g.u > 0 && z[2]->g.u > 0 && z[0]->g.v > 0 && z[1]->g.v > 0 && z[2]->g.v > 0;
         const float ar = (z[1]->g.x - z[0]->g.x) * (z[2]->g.y - z[0]->g.y) - (z[2]->g.x - z[0]->g.x) * (z[1]->g.y - z[0]->g.y); if (ar == 0) continue;
         if (ar < 0) { const stroke_t *x = z[1]; z[1] = z[2]; z[2] = x; }
-        if (in && !near) { now->n = 3; now->gone = 0; for (int j = 0; j < 3; j++) { now->c[j] = z[j]->c; now->r[j] = z[j]->r; } common(now, last); sides(s, last); side_t *o = last; last = now; now = o; continue; }
+        if (in && !near) { now->n = 3; now->gone = 0; for (int j = 0; j < 3; j++) { now->c[j] = z[j]->c; now->r[j] = z[j]->r; } common(now, last); sides(s, last); part_of_stroke_t *o = last; last = now; now = o; continue; }
         const gv_t a[3] = {z[0]->g, z[1]->g, z[2]->g}; gv_t b[8];
         int n = 3; const gv_t *f = a; gv_t c[8]; if (!in) { n = half(a, 3, b, false); n = half(b, n, c, true); f = c; }
         if (n < 3) continue;
         float W0 = 1; now->n = n; now->gone = 0; near = false;
         for (int j = 0; j < n; j++) { float W; project(h, f[j].x, f[j].y, &now->c[j], &now->r[j], &W); if (W < NEAR) { near = true; break; } if (W != 1) { const float w = 1 / W; now->c[j] *= w; now->r[j] *= w; } now->r[j] = snap(now->r[j]); }
-        if (!near) { common(now, last); sides(s, last); side_t *z = last; last = now; now = z; continue; }
+        if (!near) { common(now, last); sides(s, last); part_of_stroke_t *z = last; last = now; now = z; continue; }
         float C0, R0; project(h, f[n - 1].x, f[n - 1].y, &C0, &R0, &W0);
         for (int j = 0; j < n; j++) {
             float C, R, W; project(h, f[j].x, f[j].y, &C, &R, &W);
@@ -250,6 +253,37 @@ static const float START[4] = {128, 4096, 128, 128};         // with the dither 
 static const float SCALE[4] = {31 * 2048 / 255.f, 63 * 65536 / 255.f, 31 * 2048 / 255.f, 64 * 256 / 255.f};
 typedef struct { float C, R, W, z[4]; } sv_t;        // a corner before the division by depth, with its colour
 static sv_t between(const sv_t *a, const sv_t *b, float t) { sv_t o = {a->C + (b->C - a->C) * t, a->R + (b->R - a->R) * t, a->W + (b->W - a->W) * t, {0}}; for (int j = 0; j < 4; j++) o.z[j] = a->z[j] + (b->z[j] - a->z[j]) * t; return o; }
+// Nothing but the colour is left of what is under two pixels in size with no pixel's middle in it.
+static inline bool tiny(float lo, float hi, float l, float g) { return hi - lo < 2 && g - l < 2 && (up(lo - .5f) >= up(hi - .5f) || up(l - .5f) >= up(g - .5f)); }
+static bool speck(part_t *p, cmd_t *k, float lo, float hi, float l, float g, const float *color) {         // half a level is .5 of the dither's middle more than START
+    int z[4]; for (int j = 0; j < 4; j++) z[j] = (int)color[j]; const uint16_t mean = (uint16_t)(((z[0] + 1024) >> 11) << 11 | ((z[1] + 32768) >> 16) << 5 | (z[2] + 1024) >> 11);
+    const int a = lo < 0 ? 0 : (int)lo, b = hi >= PANEL_H ? PANEL_H - 1 : (int)hi, x = l < 0 ? 0 : (int)l, y = g >= VIEW_W ? VIEW_W - 1 : (int)g;
+    for (int i = a / STRIP_ROWS; i <= b / STRIP_ROWS; i++) { const unsigned at = (unsigned)(i - k->strip); if (at >= k->strips) continue; speck_t *o = take(p, sizeof *o); if (!o) return false; const int top = i * STRIP_ROWS, first = a > top ? a - top : 0, last = b < top + STRIP_ROWS ? b - top : STRIP_ROWS - 1; *o = (speck_t){k->specks[at], (uint16_t)x, mean, (uint8_t)(y - x + 1), (uint8_t)first, (uint8_t)(last - first + 1), (uint8_t)((z[3] + 128) >> 8)}; k->specks[at] = o; }
+    return true;
+}
+static inline area_t *area_new(part_t *p, int corners) { area_t *n = take(p, sizeof *n + (uint32_t)corners * sizeof(side_t)); return n; }
+// The outline of an area, from its corners in turn, and the strips that it is in. right: from the top on, the corners go down the right side.
+static bool area_put(part_t *p, cmd_t *k, area_t *n, const float *c, const float *r, int corners, bool right, float lo, float hi) {
+    n->easy = true; for (int j = 0; j < 3; j++) { const float most = j == 1 ? 256 * VEC_STEEP : 4 * VEC_STEEP, v = n->dc[j]; if (!(fabsf(n->dr[j]) < most && fabsf(v) < most)) n->easy = false; n->step[j] = v > 5e6f ? 5000000 : v < -5e6f ? -5000000 : (int)(v + (v < 0 ? -.5f : .5f)); }
+    const int32_t *d = n->step; const bool green = (d[1] + 16) >> 5; n->one = d[0] ? green || d[2] ? 3 : 0 : green ? d[2] ? 3 : 1 : 2; n->alike = fabsf(n->dr[0]) < .25f && fabsf(n->dr[1]) < 8 && fabsf(n->dr[2]) < .25f;
+    int top = 0, low = 0; for (int j = 1; j < corners; j++) { if (r[j] < r[top]) top = j; if (r[j] > r[low]) low = j; }
+    n->top = lo; n->bottom = hi; n->from = (int16_t)(lo < 0 ? 0 : up(lo - .5f)); n->to = (int16_t)(hi >= PANEL_H ? PANEL_H : up(hi - .5f));
+    side_t *o = n->side;
+    for (int hand = 0; hand < 2; hand++) {
+        side_t *const first = o; int i = top; const int on = (hand == 1) == right ? 1 : corners - 1;
+        for (int j = top; j != low;) {           // a corner that is a rounding higher than the one before it is passed over
+            j += on; if (j >= corners) j -= corners;
+            if (r[j] > r[i]) { const float t = (c[j] - c[i]) / (r[j] - r[i]); *o++ = (side_t){r[j], c[i] - t * r[i], t}; i = j; } else if (o == first) i = j;
+        }
+        if (o == first) return true;
+        o[-1].until = 1e30f; if (!hand) n->left = (uint8_t)(o - first);
+    }
+    int s = (lo < 0 ? 0 : (int)lo / STRIP_ROWS) - k->strip, e = (hi >= PANEL_H ? STRIPS - 1 : (int)hi / STRIP_ROWS) - k->strip; if (s < 0) s = 0; if (e >= k->strips) e = k->strips - 1;
+    if (e < s) return true;
+    tref_t *z = take(p, (uint32_t)(e - s + 1) * sizeof *z); if (!z) return false;
+    for (tref_t **at = k->tris + s, **end = k->tris + e; at <= end; at++, z++) { z->t = n; z->next = *at; *at = z; }
+    return true;
+}
 // A triangle that comes nearer at one corner than at another is split until each part is flat enough for colours that change evenly on the screen.
 static bool shade_triangle(part_t *p, cmd_t *k, const sv_t *v, int depth) {
     float c[3], r[3], wl = v[0].W, wh = wl; for (int j = 0; j < 3; j++) { float w = 1 / v[j].W; c[j] = v[j].C * w; r[j] = v[j].R * w; wl = fminf(wl, v[j].W); wh = fmaxf(wh, v[j].W); }
@@ -260,28 +294,33 @@ static bool shade_triangle(part_t *p, cmd_t *k, const sv_t *v, int depth) {
         const sv_t *a = &v[e], *b = &v[(e + 1) % 3], *z = &v[(e + 2) % 3]; sv_t m = between(a, b, (sqrtf(a->W * b->W) - a->W) / (b->W - a->W)), one[3] = {*a, m, *z}, two[3] = {m, *b, *z};
         return shade_triangle(p, k, one, depth + 1) && shade_triangle(p, k, two, depth + 1);
     }
-    if (hi - lo < 2 && g - l < 2 && (up(lo - .5f) >= up(hi - .5f) || up(l - .5f) >= up(g - .5f))) {         // half a level is .5 of the dither's middle more than START
-        int z[4]; for (int j = 0; j < 4; j++) z[j] = (int)((v[0].z[j] + v[1].z[j] + v[2].z[j]) * (1 / 3.f)); const uint16_t color = (uint16_t)(((z[0] + 1024) >> 11) << 11 | ((z[1] + 32768) >> 16) << 5 | (z[2] + 1024) >> 11);
-        const int a = lo < 0 ? 0 : (int)lo, b = hi >= PANEL_H ? PANEL_H - 1 : (int)hi, x = l < 0 ? 0 : (int)l, y = g >= VIEW_W ? VIEW_W - 1 : (int)g;
-        for (int i = a / STRIP_ROWS; i <= b / STRIP_ROWS; i++) { const unsigned at = (unsigned)(i - k->strip); if (at >= k->strips) continue; speck_t *o = take(p, sizeof *o); if (!o) return false; const int top = i * STRIP_ROWS, first = a > top ? a - top : 0, last = b < top + STRIP_ROWS ? b - top : STRIP_ROWS - 1; *o = (speck_t){k->specks[at], (uint16_t)x, color, (uint8_t)(y - x + 1), (uint8_t)first, (uint8_t)(last - first + 1), (uint8_t)((z[3] + 128) >> 8)}; k->specks[at] = o; }
-        return true;
-    }
-    float x1 = r[1] - r[0], x2 = r[2] - r[0], y1 = c[1] - c[0], y2 = c[2] - c[0], det = x1 * y2 - x2 * y1; if (fabsf(det) < 1e-4f) return true;
-    tri_t *n = take(p, sizeof *n); if (!n) return false; det = 1 / det;
-    for (int j = 0; j < 4; j++) {
-        const float z0 = v[0].z[j], a = v[1].z[j] - z0, b = v[2].z[j] - z0; n->dr[j] = (a * y2 - b * y1) * det; n->dc[j] = (b * x1 - a * x2) * det; n->base[j] = z0 - n->dr[j] * r[0] - n->dc[j] * c[0] + START[j]; if (j < 3) n->step[j] = n->dc[j] > 5e6f ? 5000000 : n->dc[j] < -5e6f ? -5000000 : (int)(n->dc[j] + (n->dc[j] < 0 ? -.5f : .5f));
-    }
-    n->easy = true; for (int j = 0; j < 3; j++) { const float most = j == 1 ? 256 * VEC_STEEP : 4 * VEC_STEEP; if (!(fabsf(n->dr[j]) < most && fabsf(n->dc[j]) < most)) n->easy = false; }
-    int o0 = 0, o1 = 1, o2 = 2, x; if (r[o1] < r[o0]) { x = o0; o0 = o1; o1 = x; } if (r[o2] < r[o1]) { x = o1; o1 = o2; o2 = x; } if (r[o1] < r[o0]) { x = o0; o0 = o1; o1 = x; }
-    n->r[0] = r[o0]; n->r[1] = r[o1]; n->r[2] = r[o2]; n->c[0] = c[o0]; n->c[1] = c[o1]; n->c[2] = c[o2];
-    n->k02 = (n->c[2] - n->c[0]) / (n->r[2] - n->r[0]); n->k01 = n->r[1] > n->r[0] ? (n->c[1] - n->c[0]) / (n->r[1] - n->r[0]) : 0; n->k12 = n->r[2] > n->r[1] ? (n->c[2] - n->c[1]) / (n->r[2] - n->r[1]) : 0;
-    int s = (lo < 0 ? 0 : (int)lo / STRIP_ROWS) - k->strip, e = (hi >= PANEL_H ? STRIPS - 1 : (int)hi / STRIP_ROWS) - k->strip; if (s < 0) s = 0; if (e >= k->strips) e = k->strips - 1;
-    for (tref_t **l = k->tris + s; s <= e; s++, l++) { tref_t *z = take(p, sizeof *z); if (!z) return false; z->t = n; z->next = *l; *l = z; }
-    return true;
+    float x1 = r[1] - r[0], x2 = r[2] - r[0], y1 = c[1] - c[0], y2 = c[2] - c[0], det = x1 * y2 - x2 * y1;
+    if (tiny(lo, hi, l, g)) { float z[4]; for (int j = 0; j < 4; j++) z[j] = (v[0].z[j] + v[1].z[j] + v[2].z[j]) * (1 / 3.f); return speck(p, k, lo, hi, l, g, z); }
+    if (fabsf(det) < 1e-4f) return true;
+    area_t *n = area_new(p, 3); if (!n) return false; det = 1 / det;
+    for (int j = 0; j < 4; j++) { const float z0 = v[0].z[j], a = v[1].z[j] - z0, b = v[2].z[j] - z0; n->dr[j] = (a * y2 - b * y1) * det; n->dc[j] = (b * x1 - a * x2) * det; n->base[j] = z0 - n->dr[j] * r[0] - n->dc[j] * c[0] + START[j]; }
+    return area_put(p, k, n, c, r, 3, det < 0, lo, hi);
 }
-static void shaded(raster_t *q, part_t *p, cmd_t *k, const show_mesh_t *m, const float *h, const float *color) {
+// A shape without depth by its patches: of each only the plane of colour and the outline.
+static void patches(raster_t *q, part_t *p, cmd_t *k, uint32_t mesh, const float *h, const float *scale) {
+    const float a = h[0], b = h[3], c0 = h[6], d = h[1], e = h[4], f = h[7], all = a * e - b * d; if (all == 0) return;
+    const float det = 1 / all;
+    for (const patch_t *m = q->patch + q->patch_of[mesh], *end = q->patch + q->patch_of[mesh + 1]; m < end; m++) {
+        float c[HULL], r[HULL], lo = 1e30f, hi = -1e30f, l = 1e30f, g = -1e30f; const show_point_t *v = q->hull + m->corner; const int n = (int)m->corners;
+        for (int j = 0; j < n; j++) { const float C = c[j] = v[j].x * a + v[j].y * b + c0, R = r[j] = v[j].x * d + v[j].y * e + f; if (R < lo) lo = R; if (R > hi) hi = R; if (C < l) l = C; if (C > g) g = C; }
+        if (hi <= 0 || lo >= PANEL_H || g <= 0 || l >= VIEW_W) continue;
+        if (tiny(lo, hi, l, g)) { float z[4], x = 0, y = 0; for (int j = 1; j < n; j++) { x += v[j].x - v[0].x; y += v[j].y - v[0].y; } x /= (float)n; y /= (float)n; for (int j = 0; j < 3; j++) z[j] = (m->x[j] * x + m->y[j] * y + m->one[j]) * scale[j]; z[3] = 255 * scale[3]; if (!speck(p, k, lo, hi, l, g, z)) return; continue; }
+        if ((hi - lo) * (g - l) < 1e-4f) continue;
+        area_t *o = area_new(p, n); if (!o) return;
+        for (int j = 0; j < 3; j++) { const float x = m->x[j] * scale[j] * det, y = m->y[j] * scale[j] * det; o->dc[j] = x * e - y * d; o->dr[j] = y * a - x * b; o->base[j] = m->one[j] * scale[j] - o->dc[j] * c[0] - o->dr[j] * r[0] + START[j]; }
+        o->dr[3] = o->dc[3] = 0; o->base[3] = 255 * scale[3] + START[3];
+        if (!area_put(p, k, o, c, r, n, all > 0, lo, hi)) return;
+    }
+}
+static void shaded(raster_t *q, part_t *p, cmd_t *k, const show_mesh_t *m, const float *h, const float *color, bool flat) {
     const uint16_t *t = q->tri + m->triangle * 3; const show_vertex_t *v = q->vertex + m->vertex; float scale[4]; for (int j = 0; j < 4; j++) scale[j] = color[j] * SCALE[j];
     const uint32_t lists = k->strips * (sizeof *k->tris + sizeof *k->specks); k->tris = take(p, lists); if (!k->tris) return; memset(k->tris, 0, lists); k->specks = (speck_t **)(k->tris + k->strips); p->st.triangles += m->triangles;
+    const uint32_t mesh = (uint32_t)(m - q->mesh); if (flat && q->patch && q->patch_of[mesh + 1] > q->patch_of[mesh]) { patches(q, p, k, mesh, h, scale); return; }
     for (uint32_t i = m->triangles; i--;) {
         const uint16_t *f = t + i * 3; sv_t c[4]; int near = 0;
         for (int j = 0; j < 3; j++) { const show_vertex_t *w = &v[f[j]]; project(h, w->x, w->y, &c[j].C, &c[j].R, &c[j].W); near += c[j].W < NEAR; }
@@ -342,7 +381,7 @@ void raster_geometry(raster_t *q, int part) {
         if (!gouraud && m->flat != 0xffffffffu) for (int j = 0; j < 4; j++) c[j] *= (m->flat >> (j == 3 ? 24 : 16 - 8 * j) & 255) / 255.f;
         k->mode = both ? 3 : d->flags & VERB_ADD ? 1 : d->flags & VERB_SUB ? 2 : d->flags & VERB_MUL ? 4 : 0; if (!(d->flags & VERB_ALPHA)) c[3] = 1;
         if (!paint) k->kind = K_FLAT;
-        else if (gouraud) { k->kind = K_SHADED; k->alpha = c[3] * 64 + .5f; k->veiled = false; const int above = behind || t < STRIP_ROWS ? 0 : (int)t / STRIP_ROWS - 1, below = behind || b >= PANEL_H - STRIP_ROWS ? STRIPS : (int)b / STRIP_ROWS + 2; k->strip = (uint8_t)above; k->strips = (uint8_t)(below - above); shaded(q, p, k, m, h, c); if (!k->tris) { k->nothing = true; continue; } }
+        else if (gouraud) { k->kind = K_SHADED; k->alpha = c[3] * 64 + .5f; k->veiled = false; const int above = behind || t < STRIP_ROWS ? 0 : (int)t / STRIP_ROWS - 1, below = behind || b >= PANEL_H - STRIP_ROWS ? STRIPS : (int)b / STRIP_ROWS + 2; k->strip = (uint8_t)above; k->strips = (uint8_t)(below - above); shaded(q, p, k, m, h, c, flat); if (!k->tris) { k->nothing = true; continue; } }
         else if (k->mode) {
             uint16_t *x = take(p, 128 * sizeof *x); if (!x) { k->nothing = true; continue; }
             k->kind = K_TABLE; k->table = x; k->alpha = 64; k->color = rgb565(c); k->logic = pure(c[0]) && pure(c[1]) && pure(c[2]) && (k->mode >= 3 || c[3] > .996f);
@@ -437,6 +476,11 @@ static inline FASTMEM void copy(uint16_t *p, const uint16_t *c, int n) {
     for (; n >= 2; n -= 2) *q++ = *s++;
     if (n) *(uint16_t *)q = *(const uint16_t *)s;
 }
+// The same for long rows, by eight in the middle.
+static inline FASTMEM void copy_row(uint16_t *p, const uint16_t *c, int n) {
+    if (n >= 32) { const int lead = (int)(-((uintptr_t)p >> 1) & 7), m = (n - lead) >> 3; copy(p, c, lead); vec_copy(p + lead, c + lead, m); p += lead + m * 8; c += lead + m * 8; n -= lead + m * 8; }
+    copy(p, c, n);
+}
 static inline int first_bit(uint32_t v) { static const uint8_t T[32] = {0, 1, 28, 2, 29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4, 8, 31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6, 11, 5, 10, 9}; return T[((v & -v) * 0x077cb531u) >> 27]; }
 
 static const uint8_t DITHER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
@@ -447,9 +491,9 @@ static const int16_t DITHER8[4][16] __attribute__((aligned(16))) = {FOUR(8, 2, 1
 
 #define PIXEL(o) { const uint32_t e = rb + (o) * 0x780078u, f = g + (o) * 3840; *p++ = (e >> 16 & 0xf800) | (f >> 11 & 0x7e0) | (e & 0xffff) >> 11; }
 static inline void have(raster_work_t *w, int row, int x, int n) { uint32_t *h = &w->have[row][x >> 5]; const int l = x & 31, e = l + n; if (e <= 32) { *h |= (0xffffffffu >> (32 - n)) << l; return; } *h++ |= 0xffffffffu << l; for (n = e - 32; n >= 32; n -= 32) *h++ = 0xffffffffu; if (n) *h |= 0xffffffffu >> (32 - n); }
-// One row of a shaded triangle that is not too steep: n pixels from column x. a, b, c: the colour at column 0 of this row, da, db, dc: a column on.
-// The middles of the pixels are inside the triangle, so the colours are inside the range; anew each 96 pixels, for the rounding.
-static inline __attribute__((always_inline)) void shade_easy(raster_work_t *w, vec_shade_t *k, float a, float b, float c, float da, float db, float dc, int row, int panel_row, int x, int n) {
+// One row of an area whose colours are not too steep: n pixels from column x. a, b, c: the colour at column 0 of this row, da, db, dc: a column on; one: see area_t.
+// The middles of the pixels are inside the area, so the colours are inside the range; anew each 96 pixels, for the rounding.
+static inline __attribute__((always_inline)) void shade_easy(raster_work_t *w, vec_shade_t *k, float a, float b, float c, float da, float db, float dc, int row, int panel_row, int x, int n, int one) {
     uint16_t *p = w->shade[row] + BORDER + x; have(w, row, x, n);
     if (n < 6) {
         const float at = (float)x; int32_t r = (int32_t)(a + da * at), g = (int32_t)(b + db * at), l = (int32_t)(c + dc * at); const int32_t dr = k->step[0] >> 1, dg = k->step[1] * 32, dl = k->step[2] >> 1; const uint8_t *D = DITHER[panel_row & 3];
@@ -460,25 +504,26 @@ static inline __attribute__((always_inline)) void shade_easy(raster_work_t *w, v
     do {
         const int lead = (x + BORDER) & 7, m = n > 96 ? 96 - lead : n; const float at = (float)(x - lead);
         k->v[0] = (int16_t)((int32_t)(a + da * at) >> 2); k->v[1] = (int16_t)((int32_t)(b + db * at) >> 8); k->v[2] = (int16_t)((int32_t)(c + dc * at) >> 2);
-        vec_shade(p - lead, lead, m, k, D); p += m; x += m; n -= m;
+        if (one < 3) vec_shade_one(p - lead, lead, m, k, D, one); else vec_shade(p - lead, lead, m, k, D);
+        p += m; x += m; n -= m;
     } while (n);
 }
-static FASTMEM __attribute__((noinline)) void shade_run(raster_work_t *w, const tri_t *t, const float *at, int row, int panel_row, int x, int n) {
+static FASTMEM __attribute__((noinline)) void shade_run(raster_work_t *w, const area_t *t, const float *at, int row, int panel_row, int x, int n) {
     static const int32_t TOP[3] = {31 * 2048 + 128, 63 * 65536 + 4096, 31 * 2048 + 128}; const float c = x + .5f; int32_t v[3], d[3]; const uint8_t *D = DITHER[panel_row & 3];
     uint16_t *p = w->shade[row] + BORDER + x; have(w, row, x, n);
     for (int j = 0; j < 3; j++) { const int32_t a = at[j] + t->dc[j] * c; v[j] = a < 0 ? 0 : a > TOP[j] ? TOP[j] : a; d[j] = t->step[j]; }
-    if (n > 3) {           // both ends are kept inside the range, what is between them is then inside too
+    if (n > 1) {           // both ends are kept inside the range, what is between them is then inside too
         const float inv = 1.f / (n - 1); for (int j = 0; j < 3; j++) { const int32_t e = at[j] + t->dc[j] * (c + (n - 1)); d[j] = (int)(((e < 0 ? 0 : e > TOP[j] ? TOP[j] : e) - v[j]) * inv); }
     }
     uint32_t rb = (uint32_t)v[0] << 16 | v[2], g = v[1]; const uint32_t drb = ((uint32_t)d[0] << 16) + d[2], dg = d[1];
     for (; n; n--, x++) { PIXEL(D[x & 3]) rb += drb; g += dg; }
 }
 static inline int32_t within(float v, int32_t top) { const int32_t a = (int32_t)v; return a < 0 ? 0 : a > top ? top : a; }
-static inline void shade_one(raster_work_t *w, const tri_t *t, const float *at, int row, int panel_row, int x) {       // one pixel, the same as a run of one
-    const float c = (float)x + .5f; const uint32_t o = DITHER[panel_row & 3][x & 3], r = (uint32_t)within(at[0] + t->dc[0] * c, 31 * 2048 + 128), g = (uint32_t)within(at[1] + t->dc[1] * c, 63 * 65536 + 4096), b = (uint32_t)within(at[2] + t->dc[2] * c, 31 * 2048 + 128);
+static inline void shade_one(raster_work_t *w, const area_t *t, const float *at, int row, int panel_row, int x, float lo, float hi) {       // one pixel, with the colour of the place nearest to its middle from lo to hi
+    float c = (float)x + .5f; c = c < lo ? lo : c > hi ? hi : c; const uint32_t o = DITHER[panel_row & 3][x & 3], r = (uint32_t)within(at[0] + t->dc[0] * c, 31 * 2048 + 128), g = (uint32_t)within(at[1] + t->dc[1] * c, 63 * 65536 + 4096), b = (uint32_t)within(at[2] + t->dc[2] * c, 31 * 2048 + 128);
     w->shade[row][BORDER + x] = (uint16_t)(((r + o * 120) & 0xf800) | ((g + o * 3840) >> 11 & 0x7e0) | (b + o * 120) >> 11);
 }
-static void veil_run(raster_work_t *w, const tri_t *t, const float *at, int row, int x, int n) {
+static void veil_run(raster_work_t *w, const area_t *t, const float *at, int row, int x, int n) {
     const float a = at[3] + t->dc[3] * (x + .5f), b = a + t->dc[3] * (n - 1); const int v = a < 0 ? 0 : a > 16639 ? 16639 : (int)a, e = b < 0 ? 0 : b > 16639 ? 16639 : (int)b, d = n > 1 ? (e - v) / (n - 1) : 0; uint8_t *q = w->veil[row] + x; for (int i = 0; i < n; i++) q[i] = (v + d * i) >> 8;
 }
 // The first pixel from x on that is visible, and the end without the hidden words there.
@@ -496,40 +541,52 @@ static inline void have_none(raster_work_t *w, uint32_t rows) { if (w->had) { co
 static FASTMEM void shade(raster_work_t *w, const cmd_t *k, int strip, uint32_t rows) {
     const int top = strip * STRIP_ROWS;
     for (const tref_t *l = tris_of(k, strip); l; l = l->next) {
-        const tri_t *t = l->t; int a = up(t->r[0] - .5f), b = up(t->r[2] - .5f); if (a < top) a = top; if (b > top + STRIP_ROWS) b = top + STRIP_ROWS;
-        if (a >= b) continue;
-        const float k02 = t->k02, k01 = t->k01, k12 = t->k12, r0 = t->r[0], r1 = t->r[1], c0 = t->c[0], c1 = t->c[1], d0 = t->dr[0], d1 = t->dr[1], d2 = t->dr[2], e0 = t->dc[0], e1 = t->dc[1], e2 = t->dc[2], b0 = t->base[0] + e0 * .5f, b1 = t->base[1] + e1 * .5f, b2 = t->base[2] + e2 * .5f;
-        const bool easy = t->easy && !k->veiled; vec_shade_t v = {.step = {(int16_t)(t->step[0] * 2), (int16_t)(t->step[1] >> 5), (int16_t)(t->step[2] * 2)}};
-        // the long side is on one hand for all rows; the other side has its corner at r1
-        const bool right = c1 < c0 + k02 * (r1 - r0); const float n0 = c0 - k02 * r0, n1 = c0 - k01 * r0, n2 = c1 - k12 * r1;
-        for (uint32_t left = rows >> (a - top) & ((2u << (b - 1 - a)) - 1), r = (uint32_t)a; left; left >>= 1, r++) {
+        const area_t *t = l->t; const int a = t->from < top ? top : t->from, b = t->to > top + STRIP_ROWS ? top + STRIP_ROWS : t->to; if (a >= b) continue;
+        const uint32_t some = rows >> (a - top) & ((2u << (b - 1 - a)) - 1); if (!some) continue;
+        const float d0 = t->dr[0], d1 = t->dr[1], d2 = t->dr[2], e0 = t->dc[0], e1 = t->dc[1], e2 = t->dc[2], b0 = t->base[0] + e0 * .5f, b1 = t->base[1] + e1 * .5f, b2 = t->base[2] + e2 * .5f;
+        const bool easy = t->easy && !k->veiled; vec_shade_t v = {.step = {(int16_t)(t->step[0] * 2), (int16_t)((t->step[1] + 16) >> 5), (int16_t)(t->step[2] * 2)}};
+        const int one = t->one; const bool alike = easy && t->alike; int was[4][3]; if (alike) memset(was, 0xff, sizeof was);         // was: the last four rows that were made, and their columns
+        const side_t *L = t->side, *R = L + t->left;
+        for (uint32_t left = some, r = (uint32_t)a; left; left >>= 1, r++) {
             if (!(left & 1)) continue;
-            const float s = (float)(int)r + .5f, far = n0 + k02 * s, turn = s < r1 ? n1 + k01 * s : n2 + k12 * s, lo = right ? turn : far, hi = right ? far : turn;
+            const float s = (float)(int)r + .5f; while (s >= L->until) L++;
+            while (s >= R->until) R++;
+            const float lo = L->n + L->k * s, hi = R->n + R->k * s;
             int x = lo <= 0 ? 0 : (int)(lo + .5f), e = hi >= VIEW_W ? VIEW_W : (int)(hi + .5f);
             if (x >= e) continue;
             if (w->see && (x = visible(w->see[r - top], x, &e)) >= e) continue;
-            if (easy) { shade_easy(w, &v, b0 + d0 * s, b1 + d1 * s, b2 + d2 * s, e0, e1, e2, r - top, r, x, e - x); continue; }
+            if (alike) {
+                int *o = was[r & 3]; const bool same = o[2] == (int)r - 4 && o[0] <= x && o[1] >= e; o[0] = x; o[1] = e; o[2] = (int)r;
+                if (same && e - x >= 16) { uint16_t *p = w->shade[r - top] + BORDER, *c = p - 4 * PANEL_W; have(w, r - top, x, e - x); copy_row(p + x, c + x, e - x); continue; }
+            }
+            if (easy) { shade_easy(w, &v, b0 + d0 * s, b1 + d1 * s, b2 + d2 * s, e0, e1, e2, r - top, r, x, e - x, one); continue; }
             const float at[4] = {t->base[0] + d0 * s, t->base[1] + d1 * s, t->base[2] + d2 * s, t->base[3] + t->dr[3] * s};
             shade_run(w, t, at, r - top, r, x, e - x); if (k->veiled) veil_run(w, t, at, r - top, x, e - x);
         }
     }
 }
-// In one row: only pixels that a triangle touches without their middle being inside, and that have no colour yet.
+// In one row: only pixels that an area touches without their middle being inside, and that have no colour yet. The area is looked at where it comes into the row and where it
+// leaves it: at the middle it may be no more than a corner, and at the edge of a strip the rest has no row beside it to take a colour from.
 static FASTMEM __attribute__((noinline)) void touch(raster_work_t *w, const cmd_t *k, int strip, int row) {
     const int r = strip * STRIP_ROWS + row; uint32_t *h = w->have[row];
     for (const speck_t *o = (unsigned)(strip - k->strip) < k->strips ? k->specks[strip - k->strip] : NULL; o; o = o->next) if ((unsigned)(row - o->row) < o->rows)
         for (int j = o->col ? o->col - 1 : 0; j <= o->col + o->cols && j < VIEW_W; j++) if (!(h[j >> 5] >> (j & 31) & 1)) { h[j >> 5] |= 1u << (j & 31); w->shade[row][BORDER + j] = o->color; w->veil[row][j] = o->veil; }
     for (const tref_t *l = tris_of(k, strip); l; l = l->next) {
-        const tri_t *t = l->t; if (t->r[0] >= r + 1 || t->r[2] <= r) continue;
-        float s = r + .5f; if (s < t->r[0]) s = t->r[0]; if (s > t->r[2]) s = t->r[2];
-        float lo = t->c[0] + t->k02 * (s - t->r[0]), hi = s < t->r[1] ? t->c[0] + t->k01 * (s - t->r[0]) : t->c[1] + t->k12 * (s - t->r[1]); if (lo > hi) { const float x = lo; lo = hi; hi = x; }
-        if (lo >= VIEW_W || hi <= 0) continue;
-        const int x = lo < 1.5f ? 0 : (int)(lo + .5f) - 1, e = hi >= VIEW_W - 1 ? VIEW_W - 1 : (int)(hi + .5f);       // both are pixels to colour
-        for (int i = x >> 5, last = e >> 5; i <= last; i++) {
-            uint32_t m = ~h[i]; if (i == x >> 5) m &= 0xffffffffu << (x & 31); if (i == last) m &= 0xffffffffu >> (31 - (e & 31));
-            if (!m) continue;
-            h[i] |= m; const float at[4] = {t->base[0] + t->dr[0] * s, t->base[1] + t->dr[1] * s, t->base[2] + t->dr[2] * s, t->base[3] + t->dr[3] * s};
-            for (; m; m &= m - 1) { const int j = i * 32 + first_bit(m); shade_one(w, t, at, row, r, j); if (k->veiled) veil_run(w, t, at, row, j, 1); }
+        const area_t *t = l->t; if (t->top >= r + 1 || t->bottom <= r) continue;
+        const side_t *L = t->side, *R = L + t->left; float at_row[2], lo[2], hi[2];
+        for (int end = 0; end < 2; end++) { const float s = at_row[end] = end ? t->bottom < r + 1 ? t->bottom : r + 1 : t->top > r ? t->top : r; while (s > L->until) L++;
+            while (s > R->until) R++;
+            lo[end] = L->n + L->k * s; hi[end] = R->n + R->k * s; }
+        const int from = lo[1] < lo[0] + .5f && hi[1] > hi[0] - .5f, until = !from && lo[0] < lo[1] + .5f && hi[0] > hi[1] - .5f ? 1 : 2;       // one of them has the other in it
+        for (int end = from; end < until; end++) {
+            const float s = at_row[end]; if (lo[end] >= VIEW_W || hi[end] <= 0) continue;
+            const int x = lo[end] < 1.5f ? 0 : (int)(lo[end] + .5f) - 1, e = hi[end] >= VIEW_W - 1 ? VIEW_W - 1 : (int)(hi[end] + .5f);       // both are pixels to colour
+            for (int i = x >> 5, last = e >> 5; i <= last; i++) {
+                uint32_t m = ~h[i]; if (i == x >> 5) m &= 0xffffffffu << (x & 31); if (i == last) m &= 0xffffffffu >> (31 - (e & 31));
+                if (!m) continue;
+                h[i] |= m; const float at[4] = {t->base[0] + t->dr[0] * s, t->base[1] + t->dr[1] * s, t->base[2] + t->dr[2] * s, t->base[3] + t->dr[3] * s};
+                for (; m; m &= m - 1) { const int j = i * 32 + first_bit(m); shade_one(w, t, at, row, r, j, lo[end], hi[end]); if (k->veiled) veil_run(w, t, at, row, j, 1); }
+            }
         }
     }
 }
@@ -570,7 +627,7 @@ static FASTMEM void bare(raster_work_t *w, const cmd_t *k, uint16_t *p, int row,
         const uint16_t *c = w->shade[row] + BORDER; const uint8_t *veil = k->veiled ? w->veil[row] : NULL;
         gaps(w, k, p, row, x, e);
         const uint32_t all = k->mode >= 3 ? cov : (cov * k->alpha + 32) >> 6;
-        if (!veil && !k->mode && all == 64) { copy(p + x, c + x, e - x); return; }
+        if (!veil && !k->mode && all == 64) { copy_row(p + x, c + x, e - x); return; }
         if (!veil && k->mode == 1 && e - x >= 3) { const vec_add_t v = vec_add_make(all); vec_add_part(p - BORDER, c - BORDER, x + BORDER, e - x, &v); return; }
         if (!veil && e - x >= 8 && (!k->mode || (k->mode == 4 && all == 64))) {
 #define EACH(ONE, MANY) for (; x < e && (x + BORDER) & 7; x++) ONE; const int n = (e - x) >> 3; if (n > 0) { MANY; x += n * 8; } for (; x < e; x++) ONE; return;
@@ -605,7 +662,7 @@ static inline __attribute__((always_inline)) void paint(raster_work_t *w, const 
     if (how == SHADED) {
         const uint16_t *c = w->shade[r] + BORDER; const uint32_t a = alpha == 64 ? cov : (cov * alpha + 32) >> 6;
         if (e - x == 1) { if (!HAS(r, x)) gaps(w, k, p, r, x, e); p[x] = mix(p[x], c[x], a); return; }
-        gaps(w, k, p, r, x, e); if (a == 64) { copy(p + x, c + x, e - x); return; }
+        gaps(w, k, p, r, x, e); if (a == 64) { copy_row(p + x, c + x, e - x); return; }
         if (e - x >= 16) { const vec_mix_t v = vec_mix_make(a); for (; (x + BORDER) & 7; x++) p[x] = mix(p[x], c[x], a); const int m = (e - x) >> 3; vec_mix(p + x, c + x, m, &v); x += m * 8; }
         for (; x < e; x++) p[x] = mix(p[x], c[x], a);
         return;
@@ -934,6 +991,143 @@ void raster_begin(raster_t *q, const show_draw_t *d, int n, uint32_t bg) {
     int at = 0; for (int i = 0; i < RASTER_PARTS; i++) { q->part[i].from = at; uint32_t until = (uint64_t)all * (i + 1) / RASTER_PARTS; while (at < n && (i == RASTER_PARTS - 1 || sum < until)) { if (d[at].mesh) sum += (d[at].mesh->vertices & 0x7fffffff) + 40; at++; } q->part[i].to = at; }
 }
 
+// ------------------------------------------------------------------ patches, made once
+//
+// The gradients of the original are cut into many slim triangles, and most neighbours have one plane of colour: 1,520 triangles of a ring in scene 15 are
+// about a hundred planes. What a shape covers comes from its outline, so an area of colour may go past the shape's edge. That makes a convex outline possible
+// around neighbours, and a row of it costs as much as a row of one triangle. The colours at all corners stay within PATCH_OFF of the original's, of 255.
+#define PATCH_OFF 1.f
+enum { MAX_PATCHES = 4500, MAX_HULL = 22000 };       // the show has 3,763 patches with 18,793 corners
+typedef struct { int n; show_point_t p[HULL]; } hull_t;
+typedef struct { const show_vertex_t *v; const uint16_t *t; uint32_t n; const float (*box)[4], (*many)[4]; const uint16_t *of; float margin; } net_t;      // many: a box around each 32 triangles; of: the patch in hand for each triangle, or another
+static inline float turn_of(show_point_t a, show_point_t b, show_point_t c) { return (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y); }
+static inline show_point_t corner_at(const net_t *m, uint32_t i) { const show_vertex_t *v = &m->v[m->t[i]]; return (show_point_t){v->x, v->y}; }
+static float hull_area(const hull_t *h) { float a = 0; for (int i = 2; i < h->n; i++) a += turn_of(h->p[0], h->p[i - 1], h->p[i]); return a * .5f; }
+// With one corner more. The sides that saw it from outside go away: how many, from which one on; 0: it is inside; -1: too many corners.
+static int hull_add(const hull_t *h, show_point_t p, hull_t *o, int *from) {
+    const int n = h->n; int seen = 0, first = -1; bool last = turn_of(h->p[n - 1], h->p[0], p) < 0;
+    for (int i = 0; i < n; i++) { const bool out = turn_of(h->p[i], h->p[i + 1 == n ? 0 : i + 1], p) < 0; if (out) { seen++; if (!last) first = i; } last = out; }
+    if (!seen) { *o = *h; return 0; }
+    if (first < 0 || n - seen + 2 > HULL) return -1;
+    o->n = 0; for (int i = 0, j = (first + seen) % n; i < n - seen + 1; i++, j = j + 1 == n ? 0 : j + 1) o->p[o->n++] = h->p[j];
+    o->p[o->n++] = p; *from = first; return seen;
+}
+static inline float colour_of(const show_vertex_t *v, int j) { return (float)(v->argb >> (16 - 8 * j) & 255); }
+static inline float plane_at(const patch_t *o, int j, show_point_t at, show_point_t p) { return o->x[j] * (p.x - at.x) + o->y[j] * (p.y - at.y) + o->one[j]; }      // at: the outline's first corner
+// What is left of an area of n corners on one hand of a line, or not more than so far on the other: how many corners.
+static int cut_off(const show_point_t *f, int n, show_point_t x, show_point_t y, float sign, float out, show_point_t *g) {
+    int k = 0; const show_point_t *z = &f[n - 1]; float before = turn_of(x, y, *z) * sign + out;
+    for (int j = 0; j < n; j++, z = f, f++) { const float now = turn_of(x, y, *f) * sign + out; if ((now > 0) != (before > 0)) { const float at = before / (before - now); g[k++] = (show_point_t){z->x + (f->x - z->x) * at, z->y + (f->y - z->y) * at}; } if (now > 0) g[k++] = *f; before = now; }
+    return k;
+}
+// The colour at a point of a triangle, or at its point nearest to that one: how much of each corner's.
+static void share(const show_point_t *q, float all, show_point_t p, float *k) {
+    k[0] = turn_of(q[1], q[2], p) / all; k[1] = turn_of(q[2], q[0], p) / all; k[2] = turn_of(q[0], q[1], p) / all; if (k[0] >= 0 && k[1] >= 0 && k[2] >= 0) return;
+    float least = 1e30f;
+    for (int e = 0; e < 3; e++) { const int d = (e + 1) % 3; const float x = q[d].x - q[e].x, y = q[d].y - q[e].y; float z = ((p.x - q[e].x) * x + (p.y - q[e].y) * y) / (x * x + y * y); z = z > 0 ? z < 1 ? z : 1 : 0; const float g = q[e].x + z * x - p.x, h = q[e].y + z * y - p.y, far = g * g + h * h; if (far < least) { least = far; k[e] = 1 - z; k[d] = z; k[3 - e - d] = 0; } }
+}
+// An outline h takes in the point p, seen from its sides from on. May what lies between have this plane of colour? Where that lies on other triangles it must be
+// their colour too, and near them about their colour: the pixels at their edges may take it. The triangle itself is looked at as well: where shapes in one mesh lie on each other, their order counts. at: the first corner of the new outline; with: the triangle that p is of, which has the side a, b.
+static bool agrees(const net_t *m, const patch_t *o, show_point_t at, int patch, uint32_t with, const hull_t *h, int from, int seen, show_point_t p, show_point_t a, show_point_t b) {
+    bool past = seen > 1; if (seen == 1) { const show_point_t c = h->p[from]; past = !((c.x == a.x && c.y == a.y) || (c.x == b.x && c.y == b.y)); }          // more than the triangle itself?
+    if (!past) seen = 0;
+    const float w = past ? m->margin : 0; float l = fminf(p.x, fminf(a.x, b.x)), r = fmaxf(p.x, fmaxf(a.x, b.x)), t = fminf(p.y, fminf(a.y, b.y)), u = fmaxf(p.y, fmaxf(a.y, b.y));
+    for (int e = 0; e <= seen && seen; e++) { const show_point_t c = h->p[(from + e) % h->n]; if (c.x < l) l = c.x; if (c.x > r) r = c.x; if (c.y < t) t = c.y; if (c.y > u) u = c.y; }
+    l -= w; r += w; t -= w; u += w; const float (*box)[4] = m->box, (*many)[4] = m->many; float steep = 0; for (int g = 0; g < 3; g++) steep = fmaxf(steep, (fabsf(o->x[g]) + fabsf(o->y[g])) * w);
+    for (uint32_t i = 0; i < m->n; i++, box++) {
+        if (!(i & 31)) { while (i < m->n && ((*many)[0] > r || (*many)[1] < l || (*many)[2] > u || (*many)[3] < t)) { i += 32; box += 32; many++; } many++; if (i >= m->n) break; }
+        if ((*box)[0] > r || (*box)[1] < l || (*box)[2] > u || (*box)[3] < t || m->of[i] == patch || i == with) continue;
+        const show_vertex_t *v[3] = {&m->v[m->t[i * 3]], &m->v[m->t[i * 3 + 1]], &m->v[m->t[i * 3 + 2]]}; const show_point_t q[3] = {{v[0]->x, v[0]->y}, {v[1]->x, v[1]->y}, {v[2]->x, v[2]->y}};
+        float off = 0; for (int j = 0; j < 3; j++) for (int g = 0; g < 3; g++) { const float z = fabsf(plane_at(o, g, at, q[j]) - colour_of(v[j], g)); if (z > off) off = z; }
+        const int nears = off + steep > 8; if (off <= PATCH_OFF && !nears) continue;           // the whole triangle has about that colour
+        const float all = turn_of(q[0], q[1], q[2]), sign = all < 0 ? -1 : 1; if (all == 0) continue;
+        float out[3]; for (int e = 0; e < 3; e++) { const int d = e == 2 ? 0 : e + 1; const float x = q[d].x - q[e].x, y = q[d].y - q[e].y; out[e] = w * sqrtf(x * x + y * y); }
+        for (int e = -1; e < seen; e++) {
+            const show_point_t c = e < 0 ? a : h->p[(from + e) % h->n], d = e < 0 ? b : h->p[(from + e + 1) % h->n]; if (e < 0) {} else if ((c.x == a.x && c.y == a.y && d.x == b.x && d.y == b.y) || (c.x == b.x && c.y == b.y && d.x == a.x && d.y == a.y)) continue;
+            for (int near = nears && e >= 0; near >= 0; near--) {
+                show_point_t f[2][8] = {{p, c, d}}; int n = 3, z = 0; for (int j = 0; j < 3 && n; j++, z ^= 1) n = cut_off(f[z], n, q[j], q[j == 2 ? 0 : j + 1], sign, near ? out[j] : 0, f[z ^ 1]);
+                if (!n) break;
+                for (int j = 0; j < n; j++) { float k[3]; share(q, all, f[z][j], k); for (int g = 0; g < 3; g++) if (!(fabsf(k[0] * colour_of(v[0], g) + k[1] * colour_of(v[1], g) + k[2] * colour_of(v[2], g) - plane_at(o, g, at, f[z][j])) <= (near ? 8 : PATCH_OFF))) return false; }
+            }
+        }
+    }
+    return true;
+}
+// The plane nearest to the colours at these corners; false: it is too far from one, or outside of 0 to 255 somewhere on the outline.
+static bool plane_of(const show_vertex_t *v, const uint16_t *list, int n, const hull_t *h, patch_t *o) {
+    float x = 0, y = 0, xx = 0, xy = 0, yy = 0; for (int i = 0; i < n; i++) { x += v[list[i]].x; y += v[list[i]].y; } x /= (float)n; y /= (float)n;
+    for (int i = 0; i < n; i++) { const float a = v[list[i]].x - x, b = v[list[i]].y - y; xx += a * a; xy += a * b; yy += b * b; }
+    const float det = xx * yy - xy * xy; if (!(det > 0)) return false;
+    for (int j = 0; j < 3; j++) {
+        float mean = 0, cx = 0, cy = 0; for (int i = 0; i < n; i++) mean += colour_of(&v[list[i]], j); mean /= (float)n;
+        for (int i = 0; i < n; i++) { const float c = colour_of(&v[list[i]], j) - mean; cx += c * (v[list[i]].x - x); cy += c * (v[list[i]].y - y); }
+        const float a = (cx * yy - cy * xy) / det, b = (cy * xx - cx * xy) / det; float one = mean, lo = 255, hi = 0;
+        for (int i = 0; i < h->n; i++) { const float c = one + a * (h->p[i].x - x) + b * (h->p[i].y - y); lo = fminf(lo, c); hi = fmaxf(hi, c); }
+        if (hi - lo > 255) return false;
+        one -= lo < 0 ? lo : hi > 255 ? hi - 255 : 0;
+        for (int i = 0; i < n; i++) if (!(fabsf(one + a * (v[list[i]].x - x) + b * (v[list[i]].y - y) - colour_of(&v[list[i]], j)) <= PATCH_OFF)) return false;
+        o->x[j] = a; o->y[j] = b; o->one[j] = one + a * (h->p[0].x - x) + b * (h->p[0].y - y);
+    }
+    return true;
+}
+// From each triangle that has no patch yet: its neighbours are taken in one by one while all of this fits. wait: neighbours to ask; list: the corners in the patch.
+static __attribute__((noinline, cold)) void patches_make(raster_t *q, const show_t *show) {
+    const show_file_t *file = show_file(show); const uint32_t meshes = file->sec[SEC_MESHES].count; uint32_t most = 0, corners = 0;
+    for (uint32_t i = 0; i < meshes; i++) if (q->mesh[i].vertices >> 31) { if (q->mesh[i].triangles > most) most = q->mesh[i].triangles; if ((q->mesh[i].vertices & 0x7fffffff) > corners) corners = q->mesh[i].vertices & 0x7fffffff; }
+    if (!most || most > 21000) return;          // three corners of a triangle have a number in 16 bits
+    q->patch = ALLOC(MAX_PATCHES * sizeof *q->patch); q->hull = ALLOC(MAX_HULL * sizeof *q->hull); q->patch_of = ALLOC((meshes + 1) * sizeof *q->patch_of);
+    float (*box)[4] = ALLOC(most * sizeof *box), (*many)[4] = ALLOC((most / 32 + 1) * sizeof *many); uint16_t *of = ALLOC(most * 2), *wait = ALLOC(most * 2), *asked = ALLOC(most * 2), *next = ALLOC(most * 6), *head = ALLOC(corners * 2), *list = ALLOC(corners * 2), *in = ALLOC(corners * 2);
+    if (!q->patch || !q->hull || !q->patch_of || !box || !many || !of || !wait || !asked || !next || !head || !list || !in) { free(q->patch); q->patch = NULL; goto end; }
+    uint32_t used = 0, points = 0;
+    for (uint32_t i = 0; i < meshes; i++) {
+        q->patch_of[i] = used; const show_mesh_t *m = &q->mesh[i]; if (!(m->vertices >> 31) || !m->triangles) continue;
+        net_t net = {q->vertex + m->vertex, q->tri + m->triangle * 3, m->triangles, (const float (*)[4])box, (const float (*)[4])many, of, fmaxf(m->box[2] - m->box[0], m->box[3] - m->box[1]) * (1 / 150.f)}; const show_vertex_t *v = net.v; const uint16_t *t = net.t;
+        const uint32_t n = net.n, first = used, begin = points, count = m->vertices & 0x7fffffff; bool good = true; for (uint32_t j = 0; j < n * 3; j++) if (v[t[j]].argb < 0xfc000000u) good = false;
+        if (!good) continue;
+        memset(of, 0, n * 2); memset(asked, 0, n * 2); memset(head, 0xff, count * 2); memset(in, 0, count * 2);
+        for (uint32_t j = n * 3; j--;) { next[j] = head[t[j]]; head[t[j]] = (uint16_t)j; }
+        for (uint32_t j = 0; j < n; j++) { const show_point_t a = corner_at(&net, j * 3), b = corner_at(&net, j * 3 + 1), c = corner_at(&net, j * 3 + 2); box[j][0] = fminf(a.x, fminf(b.x, c.x)); box[j][1] = fmaxf(a.x, fmaxf(b.x, c.x)); box[j][2] = fminf(a.y, fminf(b.y, c.y)); box[j][3] = fmaxf(a.y, fmaxf(b.y, c.y)); float *g = many[j >> 5]; for (int e = 0; e < 4; e += 2) { g[e] = j & 31 ? fminf(g[e], box[j][e]) : box[j][e]; g[e + 1] = j & 31 ? fmaxf(g[e + 1], box[j][e + 1]) : box[j][e + 1]; } }
+        const float spare = (m->box[2] - m->box[0]) * (m->box[3] - m->box[1]) * (1 / 2000.f);
+        for (uint32_t seed = 0; seed < n && good; seed++) {
+            if (of[seed]) continue;
+            if (used == MAX_PATCHES) { good = false; break; }
+            patch_t *o = &q->patch[used]; const int me = (int)(used - first) + 1; hull_t h = {.n = 3, .p = {corner_at(&net, seed * 3), corner_at(&net, seed * 3 + 1), corner_at(&net, seed * 3 + 2)}}; float area = turn_of(h.p[0], h.p[1], h.p[2]) * .5f; if (area == 0) continue;
+            for (int j = 0; j < 3; j++) { const float z = o->one[j] = colour_of(&v[t[seed * 3]], j), a = colour_of(&v[t[seed * 3 + 1]], j) - z, b = colour_of(&v[t[seed * 3 + 2]], j) - z, k = .5f / area; const show_point_t *c = h.p; o->x[j] = (a * (c[2].y - c[0].y) - b * (c[1].y - c[0].y)) * k; o->y[j] = (b * (c[1].x - c[0].x) - a * (c[2].x - c[0].x)) * k; }
+            if (area < 0) { const show_point_t x = h.p[1]; h.p[1] = h.p[2]; h.p[2] = x; area = -area; }
+            of[seed] = (uint16_t)me; int known = 3, waiting = 0; for (int j = 0; j < 3; j++) { list[j] = t[seed * 3 + j]; in[list[j]] = (uint16_t)me; }
+            for (uint32_t now = seed;;) {
+                for (int e = 0; e < 3; e++) { const int a = t[now * 3 + e], b = t[now * 3 + (e + 1) % 3]; for (uint32_t j = head[a]; j != 0xffff; j = next[j]) { const uint32_t x = j / 3; if (!of[x] && asked[x] != me && (t[x * 3] == b || t[x * 3 + 1] == b || t[x * 3 + 2] == b)) { asked[x] = (uint16_t)me; wait[waiting++] = (uint16_t)x; } } }
+                bool found = false;
+                while (waiting && !found) {         // the one that goes least past the shape
+                    int best = -1; float least = 1e30f; hull_t w, z; int from = 0, seen = 0;
+                    for (int j = 0; j < waiting; j++) {
+                        const uint32_t x = wait[j]; hull_t g = h; bool fits = true; for (int e = 0; e < 3 && fits; e++) if (in[t[x * 3 + e]] != me) { int f; fits = hull_add(&g, corner_at(&net, x * 3 + e), &w, &f) >= 0; g = w; }
+                        const float more = fits ? hull_area(&g) - fabsf(turn_of(corner_at(&net, x * 3), corner_at(&net, x * 3 + 1), corner_at(&net, x * 3 + 2))) * .5f : 1e30f; if (best < 0 || more < least) { least = more; best = j; }
+                    }
+                    const uint32_t x = wait[best]; wait[best] = wait[--waiting]; const float own = fabsf(turn_of(corner_at(&net, x * 3), corner_at(&net, x * 3 + 1), corner_at(&net, x * 3 + 2))) * .5f; if (least > area + area + own + spare) continue;
+                    int fresh = 0, corner = 0; for (int e = 0; e < 3; e++) if (in[t[x * 3 + e]] != me) { list[known + fresh++] = t[x * 3 + e]; corner = e; }
+                    if (fresh > 1) continue;
+                    patch_t plane = *o; z = h;
+                    const show_point_t p = corner_at(&net, x * 3 + (uint32_t)corner), a = corner_at(&net, x * 3 + (uint32_t)(corner + 1) % 3), b = corner_at(&net, x * 3 + (uint32_t)(corner + 2) % 3);
+                    if (fresh) {
+                        seen = hull_add(&h, p, &z, &from); if (seen < 0 || !plane_of(v, list, known + 1, &z, &plane)) continue;
+                    }
+                    if (!agrees(&net, &plane, z.p[0], me, x, &h, from, seen, p, a, b)) continue;
+                    if (fresh) in[list[known++]] = (uint16_t)me;
+                    *o = plane; h = z; area += own; of[x] = (uint16_t)me; now = x; found = true;
+                }
+                if (!found) break;
+            }
+            if (points + (uint32_t)h.n > MAX_HULL) { good = false; break; }
+            o->corner = points; o->corners = (uint32_t)h.n; memcpy(q->hull + points, h.p, (size_t)h.n * sizeof *h.p); points += (uint32_t)h.n; used++;
+        }
+        if (!good) { used = first; points = begin; }          // no room: this shape keeps its triangles
+    }
+    q->patch_of[meshes] = used;
+end:
+    free(box); free(many); free(of); free(wait); free(asked); free(next); free(head); free(list); free(in);
+}
+
 uint32_t raster_work_size(void) { return sizeof(raster_work_t); }
 uint32_t raster_more_size(void) { return sizeof(more_t); }
 void raster_work_init(raster_work_t *w, void *more) { memset(w, 0, sizeof *w); w->more = more; memset(w->more->tint, 0, sizeof w->more->tint); w->left = VIEW_W * 128; }
@@ -943,7 +1137,7 @@ raster_stats_t raster_stats(const raster_t *q) {
 raster_t *raster_open(const show_t *show, uint32_t pool) {
     raster_t *q = ALLOC(sizeof *q); if (!q) return NULL;
     q->show = show; q->loop = show_section(show, SEC_LOOPS); q->point = show_section(show, SEC_POINTS); q->tri = show_section(show, SEC_TRIANGLES); q->vertex = show_section(show, SEC_VERTICES);
-    q->size = pool; if (!(q->pool = ALLOC(pool))) { raster_close(q); return NULL; }
+    q->mesh = show_section(show, SEC_MESHES); patches_make(q, show); q->size = pool; if (!(q->pool = ALLOC(pool))) { raster_close(q); return NULL; }
     return q;
 }
-void raster_close(raster_t *q) { if (!q) return; free(q->pool); free(q); }
+void raster_close(raster_t *q) { if (!q) return; free(q->patch); free(q->hull); free(q->patch_of); free(q->pool); free(q); }

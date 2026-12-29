@@ -4,7 +4,7 @@
 // Eight pixels at a time with the ESP32-P4's vector instructions. Each function has a twin in C beside it that gives the same
 // pixels (vec_test); the PC uses only those. p is on a multiple of 16 bytes, n counts blocks of eight pixels.
 // A loop with vector instructions counts down first and then looks, so with no block at all it would run on through the memory: n is 1 or more, but
-// for vec_fill. The twins stop the PC's player where that is broken.
+// for vec_fill and vec_copy. The twins stop the PC's player where that is broken.
 // The chip's multiplications stop at the end of the number where the manual lets them wrap (tanmatsu-descent3): nothing here gets there.
 #pragma once
 #include <stdbool.h>
@@ -39,6 +39,10 @@ static inline void vec_shade_c(uint16_t *p, int lead, int n, const vec_shade_t *
         p[j] = (uint16_t)((r << 2 & 0xf800) | (g >> 3 & 0x7e0) | b >> 9);
     }
 }
+// The same where one channel changes at the most: j; the steps of the others are zero.
+#define vec_shade_one_c(p, lead, n, k, dither, j) vec_shade_c(p, lead, n, k, dither)
+// ---- a copy ----
+static inline void vec_copy_c(uint16_t *p, const uint16_t *c, int n) { for (n *= 8; n--;) *p++ = *c++; }
 // ---- colours added to what is there, a of 64; each channel stops at the top ----
 typedef struct { uint16_t t[13]; } vec_add_t;
 static inline vec_add_t vec_add_make(uint32_t a) { return (vec_add_t){{0xffff, 0xf800, (uint16_t)a, 1024, 0x7e0, (uint16_t)a, 16, 0x1f, (uint16_t)(a * 16), 8, 4}}; }
@@ -192,6 +196,28 @@ static inline void vec_shade(uint16_t *p, int lead, int n, const vec_shade_t *k,
 #undef EIGHT
 #undef KEEP
 }
+static inline void vec_shade_one(uint16_t *p, int lead, int n, const vec_shade_t *k, const int16_t *dither, int j) {
+    static const uint16_t tables[3][6] = {{128, 0x7e0, 2, 0x1f, 4096, 0xf800}, {4096, 0xf800, 2, 0x1f, 128, 0x7e0}, {4096, 0xf800, 128, 0x7e0, 2, 0x1f}}; const uint16_t *t = tables[j]; const int a = j == 0, b = j == 2 ? 1 : 2; const int16_t *d = &k->v[a];
+    int more = ((lead + n + 7) >> 3) - 2; const uint16_t *from = vec_from[lead], *until = vec_until[(lead + n) & 7], *also = more < 0 ? until : vec_from[0];
+#define EIGHT "esp.vmul.u16 q3, q0, q5\n esp.vadd.s16 q0, q0, q7\n esp.andq q3, q3, q6\n esp.orq q3, q3, q4\n"
+#define KEEP "esp.vld.128.ip q2, %[p], 0\n esp.xorq q3, q3, q2\n esp.andq q3, q3, q1\n esp.xorq q3, q3, q2\n esp.vst.128.ip q3, %[p], 16\n"
+    __asm__ volatile("esp.movx.w.sar %[sar]\n esp.vldbc.16.ip q1, %[d], 0\n mv %[d], %[da]\n esp.vld.128.ip q3, %[d], 0\n esp.vadd.s16 q1, q1, q3\n esp.vldbc.16.ip q5, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q1, q1, q5\n esp.andq q1, q1, q6\n"
+        "mv %[d], %[vb]\n esp.vldbc.16.ip q2, %[d], 0\n mv %[d], %[db]\n esp.vld.128.ip q3, %[d], 0\n esp.vadd.s16 q2, q2, q3\n esp.vldbc.16.ip q5, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q2, q2, q5\n esp.andq q2, q2, q6\n esp.orq q4, q1, q2\n"
+        "mv %[d], %[vj]\n esp.vldbc.16.ip q0, %[d], 6\n esp.vldbc.16.ip q7, %[d], 0\n mv %[d], %[lanes]\n esp.vld.128.ip q1, %[d], 0\n esp.vmul.s16 q1, q1, q7\n mv %[d], %[dj]\n esp.vld.128.ip q3, %[d], 0\n esp.vadd.s16 q0, q0, q1\n esp.vadd.s16 q0, q0, q3\n esp.vldbc.16.ip q5, %[t], 2\n esp.vldbc.16.ip q6, %[t], 2\n"
+        EIGHT "mv %[d], %[from]\n esp.vld.128.ip q1, %[d], 0\n mv %[d], %[also]\n esp.vld.128.ip q2, %[d], 0\n esp.andq q1, q1, q2\n" KEEP "bltz %[n], 3f\n beqz %[n], 2f\n"
+        "1: " EIGHT "addi %[n], %[n], -1\n esp.vst.128.ip q3, %[p], 16\n bnez %[n], 1b\n"
+        "2: " EIGHT "mv %[d], %[until]\n esp.vld.128.ip q1, %[d], 0\n" KEEP "3:\n"
+        : [p] "+cr"(p), [t] "+cr"(t), [d] "+cr"(d), [n] "+r"(more) : [sar] "cr"(10), [da] "r"(dither + (a ? 8 : 0)), [vb] "r"(&k->v[b]), [db] "r"(dither + (b == 1 ? 8 : 0)), [vj] "r"(&k->v[j]), [lanes] "r"(vec_lanes), [dj] "r"(dither + (j == 1 ? 8 : 0)), [from] "r"(from), [also] "r"(also), [until] "r"(until) : "memory");
+#undef EIGHT
+#undef KEEP
+}
+static inline void vec_copy(uint16_t *p, const uint16_t *c, int n) {
+    int four = n >> 2, one = n & 3;
+    __asm__ volatile("beqz %[four], 2f\n"
+        "1: addi %[four], %[four], -1\n esp.vld.128.ip q0, %[c], 16\n esp.vld.128.ip q1, %[c], 16\n esp.vld.128.ip q2, %[c], 16\n esp.vld.128.ip q3, %[c], 16\n esp.vst.128.ip q0, %[p], 16\n esp.vst.128.ip q1, %[p], 16\n esp.vst.128.ip q2, %[p], 16\n esp.vst.128.ip q3, %[p], 16\n bnez %[four], 1b\n"
+        "2: beqz %[one], 4f\n 3: addi %[one], %[one], -1\n esp.vld.128.ip q0, %[c], 16\n esp.vst.128.ip q0, %[p], 16\n bnez %[one], 3b\n 4:\n"
+        : [p] "+cr"(p), [c] "+cr"(c), [four] "+r"(four), [one] "+r"(one) : : "memory");
+}
 // Eight pixels: q0 what is there, q1 the colours to add; q0 is the sum. TURN: something to do in between
 #define ADD_8(TURN) "esp.vldbc.16.ip q6, %[t], 2\n esp.vldbc.16.ip q7, %[t], 2\n esp.xorq q2, q0, q6\n" \
     "esp.andq q4, q1, q7\n esp.vldbc.16.ip q6, %[t], 2\n esp.vmul.u16 q4, q4, q6\n esp.vldbc.16.ip q6, %[t], 2\n esp.andq q5, q2, q7\n esp.vadd.u16 q4, q4, q6\n esp.andq q4, q4, q7\n esp.vldbc.16.ip q7, %[t], 2\n esp.vmin.u16 q3, q4, q5\n" \
@@ -255,6 +281,8 @@ static inline void vec_flip(uint16_t *p, uint16_t *c, int n) {
 #define vec_add_part vec_add_part_c
 #define vec_blend vec_blend_c
 #define vec_shade vec_shade_c
+#define vec_shade_one vec_shade_one_c
+#define vec_copy vec_copy_c
 #define vec_mix vec_mix_c
 #define vec_add vec_add_c
 #define vec_mul vec_mul_c
@@ -270,7 +298,7 @@ static inline uint32_t vec_rnd(uint32_t *s) { *s = *s * 1664525 + 1013904223; re
 // Amounts for the functions that pass over empty blocks: of each eight none, a single one as at an edge, or all.
 static inline uint32_t vec_amounts(uint16_t *c, uint32_t s) { for (int j = 0; j < 64; j += 8) { const uint32_t how = vec_rnd(&s); for (uint32_t i = 0; i < 8; i++) c[j + (int)i] = (uint16_t)((how & 3) > 1 ? vec_rnd(&s) % 65 : (how & 3) == 1 && i == (how >> 2 & 7) ? 1 + (how >> 5) % 64 : 0); } return s; }
 // The badge's test (draw.c) calls this with 8 rounds and another s each time: what a round tries comes from the random numbers, and from i only what goes round within 8.
-enum { VEC_BLEND, VEC_MIX, VEC_ADD, VEC_ADD_PART, VEC_FILL, VEC_MUL, VEC_MUL_PART, VEC_FLIP, VEC_COVER, VEC_TURN, VEC_SHADE, VEC_MIX_BY, VEC_ADD_BY, VEC_AREA, VEC_ADD_TWO, VEC_WAYS };
+enum { VEC_BLEND, VEC_MIX, VEC_ADD, VEC_ADD_PART, VEC_FILL, VEC_MUL, VEC_MUL_PART, VEC_FLIP, VEC_COVER, VEC_TURN, VEC_SHADE, VEC_MIX_BY, VEC_ADD_BY, VEC_AREA, VEC_ADD_TWO, VEC_SHADE_ONE, VEC_COPY, VEC_WAYS };
 static inline void vec_test_each(uint16_t *a, uint16_t *b, uint32_t s, int rounds, uint32_t *by) {      // a, b: places for 64 pixels, on multiples of 16 bytes. by: for each function how often it was wrong
 #define RND vec_rnd(&s)
 #define SAME(a, b, k) { bool bad = false; for (int j = 0; j < 64; j++) if (a[j] != b[j]) { bad = true; a[j] = b[j]; } by[k] += bad; }
@@ -301,8 +329,10 @@ static inline void vec_test_each(uint16_t *a, uint16_t *b, uint32_t s, int round
         const int lead = (int)(RND & 7), all = 1 + (int)(RND % (uint32_t)(64 - lead));
         for (int j = 0; j < 3; j++) { const int top = j == 1 ? 16128 : 15872, z = all < 9 ? 9 : all, u = (int)(RND % (uint32_t)top), w = (int)(RND % (uint32_t)top), f = (w - u) * 8 / z; h.v[j] = (int16_t)(u - f * lead / 8); h.step[j] = (int16_t)f; }
         vec_shade(a, lead, all, &h, d); vec_shade_c(b, lead, all, &h, d); SAME(a, b, VEC_SHADE)
+        { const int one = i % 3; for (int j = 0; j < 3; j++) if (j != one) { h.step[j] = 0; h.v[j] = (int16_t)(RND % 15872); } vec_shade_one(a, lead, all, &h, d, one); vec_shade_one_c(b, lead, all, &h, d, one); SAME(a, b, VEC_SHADE_ONE) }
         uint16_t u[64] __attribute__((aligned(16))), g[64] __attribute__((aligned(16))), h1[64] __attribute__((aligned(16)));
         for (int j = 0; j < 64; j++) u[j] = (uint16_t)RND;
+        vec_copy(a, u, n); vec_copy_c(b, u, n); SAME(a, b, VEC_COPY) for (int j = 0; j < 64; j++) a[j] = b[j] = (uint16_t)RND;
         s = vec_amounts(c, s); for (int j = 0; j < 64; j++) e[j] = c[j];
         vec_mix_by(a, u, c, n); vec_mix_by_c(b, u, e, n); SAME(a, b, VEC_MIX_BY)
         s = vec_amounts(c, s); for (int j = 0; j < 64; j++) e[j] = c[j];
