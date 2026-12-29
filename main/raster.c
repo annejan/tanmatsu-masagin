@@ -23,6 +23,7 @@
 #define ALLOC(n) calloc(1, n)
 #define FASTMEM
 #endif
+#define SELDOM __attribute__((noinline))          // stays in flash: less than 3 % of the instructions, and the chip's memory is short
 
 #define FULL 2048                       // the area sum of a pixel that is covered whole. The show lays up to 9 layers of one shape over each other; 16 bits hold 15
 #define NEAR .125f                      // what is nearer than this is not drawn, as in the original
@@ -103,7 +104,8 @@ static FASTMEM void cut(sink_t *s, float c0, int r0, float c1, int r1, bool up) 
     for (; a < b; a++) { float n = c0 + k * ((a + 1) * H - r0); if (n < 0) n = 0; if (n > VIEW_W) n = VIEW_W; put(s, a, c, from, n, H, up); c = n; from = 0; }
     put(s, b, c, 0, c1, r1 - b * H, up);
 }
-static inline FASTMEM void edge(sink_t *s, float c0, float r0, float c1, float r1) {
+// Not inline: a copy of it at each place of the three outlines took 14 KB more of the memory in the chip and was not faster.
+static FASTMEM __attribute__((noinline)) void edge(sink_t *s, float c0, float r0, float c1, float r1) {
     if (r0 == r1) return;
     bool up = r0 > r1; if (up) { float t = r0; r0 = r1; r1 = t; t = c0; c0 = c1; c1 = t; }
     if (r1 <= 0 || r0 >= PANEL_H * 256 || (c0 >= VIEW_W && c1 >= VIEW_W)) return;
@@ -178,8 +180,8 @@ static inline __attribute__((always_inline)) void outline_of(raster_t *q, part_t
 #undef AT
 }
 static FASTMEM __attribute__((noinline)) void outline_flat(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h) { outline_of(q, p, s, m, h, true, false); }
-static FASTMEM __attribute__((noinline)) void outline_deep(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h) { outline_of(q, p, s, m, h, false, false); }
-static FASTMEM __attribute__((noinline)) void outline_cut(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h) { outline_of(q, p, s, m, h, false, true); }
+static SELDOM void outline_deep(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h) { outline_of(q, p, s, m, h, false, false); }
+static SELDOM void outline_cut(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h) { outline_of(q, p, s, m, h, false, true); }
 
 typedef struct { float x, y, u, v; } gv_t;
 static int half(const gv_t *in, int n, gv_t *out, bool second) {        // keeps u > 0, or v >= 0
@@ -458,7 +460,7 @@ static inline __attribute__((always_inline)) const piece_t *add_edges_of(raster_
     return p;
 }
 static FASTMEM __attribute__((noinline)) const piece_t *add_edges(raster_work_t *w, const piece_t *p, const piece_t *end) { return add_edges_of(w, p, end, true); }
-static FASTMEM __attribute__((noinline)) const piece_t *add_dense(raster_work_t *w, const piece_t *p, const piece_t *end) { return add_edges_of(w, p, end, false); }
+static SELDOM const piece_t *add_dense(raster_work_t *w, const piece_t *p, const piece_t *end) { return add_edges_of(w, p, end, false); }
 
 // d and s mixed and rounded, k of 64 is s
 static inline uint16_t blend(uint32_t d, uint32_t n, uint32_t rb, uint32_t g) { return (((d & 0xf81f) * n + rb) >> 6 & 0xf81f) | (((d & 0x7e0) * n + g) >> 6 & 0x7e0); }
@@ -509,7 +511,7 @@ static inline __attribute__((always_inline)) void shade_easy(raster_work_t *w, v
         p += m; x += m; n -= m;
     } while (n);
 }
-static FASTMEM __attribute__((noinline)) void shade_run(raster_work_t *w, const area_t *t, const float *at, int row, int panel_row, int x, int n) {
+static SELDOM void shade_run(raster_work_t *w, const area_t *t, const float *at, int row, int panel_row, int x, int n) {
     static const int32_t TOP[3] = {31 * 2048 + 128, 63 * 65536 + 4096, 31 * 2048 + 128}; const float c = x + .5f; int32_t v[3], d[3]; const uint8_t *D = DITHER[panel_row & 3];
     uint16_t *p = w->shade[row] + BORDER + x; have(w, row, x, n);
     for (int j = 0; j < 3; j++) { const int32_t a = at[j] + t->dc[j] * c; v[j] = a < 0 ? 0 : a > TOP[j] ? TOP[j] : a; d[j] = t->step[j]; }
@@ -573,7 +575,7 @@ static FASTMEM void shade(raster_work_t *w, const cmd_t *k, int strip, uint32_t 
 }
 // In one row: only pixels that an area touches without their middle being inside, and that have no colour yet. The area is looked at where it comes into the row and where it
 // leaves it: at the middle it may be no more than a corner, and at the edge of a strip the rest has no row beside it to take a colour from.
-static FASTMEM __attribute__((noinline)) void touch(raster_work_t *w, const cmd_t *k, int strip, int row) {
+static SELDOM void touch(raster_work_t *w, const cmd_t *k, int strip, int row) {
     const int r = strip * STRIP_ROWS + row; uint32_t *h = w->have[row];
     for (const speck_t *o = (unsigned)(strip - k->strip) < k->strips ? k->specks[strip - k->strip] : NULL; o; o = o->next) if ((unsigned)(row - o->row) < o->rows)
         for (int j = o->col ? o->col - 1 : 0; j <= o->col + o->cols && j < VIEW_W; j++) if (!(h[j >> 5] >> (j & 31) & 1)) { h[j >> 5] |= 1u << (j & 31); w->shade[row][BORDER + j] = o->color; w->veil[row][j] = o->veil; }
@@ -740,7 +742,7 @@ static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, cons
 #undef PUT
 #undef COVER
 }
-static FASTMEM __attribute__((noinline)) void rows_flat(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLAT, false); }
+static SELDOM void rows_flat(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLAT, false); }
 static FASTMEM __attribute__((noinline)) void rows_solid(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLAT, true); }
 // Rows of a dense shape, from the first block of eight that it touched to the last one, or to the end where it is open on that side; the last pixel is alone in its block.
 enum { LAST = (LEAD + VIEW_W) / 8 };
@@ -781,7 +783,7 @@ static FASTMEM void rows_masked(raster_work_t *w, const cmd_t *k, uint32_t rows,
     for (uint32_t r = all; r; r &= r - 1) { const int row = first_bit(r); by_mask(w, k, out + row * PANEL_W + BORDER, row, w->shade[row] + BORDER, left); }
 }
 static FASTMEM void rows_logic(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, LOGIC, false); }
-static FASTMEM __attribute__((noinline)) void rows_shaded(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, SHADED, false); }
+static SELDOM void rows_shaded(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, SHADED, false); }
 static FASTMEM void rows_other(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, OTHER, false); }
 
 // White shapes that turn each pixel into its opposite: any number of them after each other, in any order, make one.
@@ -791,7 +793,7 @@ static FASTMEM void rows_flip(raster_work_t *w, const cmd_t *k, uint32_t rows, u
     if (!w->dense) { rows_of(w, k, rows, out, FLIP, false); return; }
     DENSE_ROWS(w->shade[r] + BORDER - LEAD, vec_turn(p + from * 8, c + from * 8, until - from, 0), vec_turn(p + until * 8, c + until * 8, LAST - until, sum), *p = vec_turn1(*p, sum))
 }
-static FASTMEM void flush(raster_work_t *w, uint16_t *out) { for (int r = 0; w->flips; w->flips >>= 1, r++) if (w->flips & 1) vec_flip(out + r * PANEL_W + w->flip_left * 8, w->shade[r] + w->flip_left * 8, w->flip_right - w->flip_left); }
+static SELDOM void flush(raster_work_t *w, uint16_t *out) { for (int r = 0; w->flips; w->flips >>= 1, r++) if (w->flips & 1) vec_flip(out + r * PANEL_W + w->flip_left * 8, w->shade[r] + w->flip_left * 8, w->flip_right - w->flip_left); }
 
 // Is it one full channel, added where that channel is empty yet?
 static inline bool clean(const raster_work_t *w, const cmd_t *k) { return k->kind == K_TABLE && k->logic && k->mode == 1 && !k->mask_write && !(k->mask_read && w->masked) && !(w->filled & k->color); }
@@ -855,6 +857,7 @@ static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int st
 #define ROW_AT(row, first, count, amounts) ((uint32_t)(row) | (uint32_t)(first) << 4 | (uint32_t)(count) << 8 | (uint32_t)(amounts) << 16)
 enum { LAST_BITS = (1 << ((LEAD + VIEW_W) & 31)) - 1 };
 _Static_assert((LEAD + VIEW_W) / 32 == WORDS - 1, "the last pixel is in the last word");
+static inline uint8_t *put_amounts(uint8_t *a, int n, uint32_t cov) { for (; n; n--) { *--a = (uint8_t)cov; __asm__ volatile(""); } return a; }       // mostly one or two: a call of memset would take longer
 static FASTMEM __attribute__((noinline)) void note(raster_work_t *w) {             // the shape in hand to the end of the list
     uint32_t rows = w->rows; w->rows = 0; if (!rows) return;
     uint32_t *l = w->more->list + w->used; uint8_t *const bottom = (uint8_t *)(w->more->list + LIST), *a = bottom - w->amounts;
@@ -867,11 +870,11 @@ static FASTMEM __attribute__((noinline)) void note(raster_work_t *w) {          
         int16_t *c = w->acc[r] + i * 32;
 #define CELL(x) sum += c[x]; c[x] = 0; const uint32_t cov = ((uint32_t)(sum < 0 ? -sum : sum) + FULL / 128) / (FULL / 64);
         // The cell after a marked one, which is not marked itself: what it says goes for all pixels up to the next mark. Seldom are they covered in part.
-#define SETTLE(x) { CELL(x) if (cov - 1 < 63) { const int n = one ? first_bit(one) - (x) : 32 - (x); q |= (0xffffffffu >> (32 - n)) << (x); for (int j = n; j; j--) *--a = (uint8_t)cov; if (!one) part = (int)cov; } else if (cov) { f |= 0xffffffffu << (x); full = 0xffffffffu; } }
+#define SETTLE(x) { CELL(x) if (cov - 1 < 63) { const int n = one ? first_bit(one) - (x) : 32 - (x); q |= (0xffffffffu >> (32 - n)) << (x); a = put_amounts(a, n, cov); if (!one) part = (int)cov; } else if (cov) { f |= 0xffffffffu << (x); full = 0xffffffffu; } }
         for (; i < until; i++, l += 2, c += 32) {
             const uint32_t here = mark[i]; uint32_t one = here << LEAD | before >> (32 - LEAD), q = one, f = full; before = here;
             if (!one && !after && !part) { mark[i] = 0; l[0] = f; l[1] = 0; continue; }
-            mark[i] = 0; if (part && !(one & 1)) { const int n = one ? first_bit(one) : 32; q |= 0xffffffffu >> (32 - n); for (int j = n; j; j--) *--a = (uint8_t)part; }
+            mark[i] = 0; if (part && !(one & 1)) { const int n = one ? first_bit(one) : 32; q |= 0xffffffffu >> (32 - n); a = put_amounts(a, n, (uint32_t)part); }
             if (one) part = 0;
             if (after && !(one & 1)) SETTLE(0)
             after = false;
@@ -922,7 +925,7 @@ static inline __attribute__((always_inline)) void play_solid(raster_work_t *w, c
 static FASTMEM __attribute__((noinline)) void solid_flat(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_solid(w, k, l, end, out, FLAT); }
 static FASTMEM __attribute__((noinline)) void solid_shaded(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_solid(w, k, l, end, out, SHADED); }
 static FASTMEM __attribute__((noinline)) void mixed(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_solid(w, k, l, end, out, MIXED); }
-static FASTMEM __attribute__((noinline)) void by_runs(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) {
+static SELDOM void by_runs(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) {
     const bool all = k->mask_write;       // what is hidden counts for the mask
     while (l < end) {
         ROW_OF(l) uint16_t *const p = out + row * PANEL_W + BORDER; const uint32_t *const cover = w->more->cover[row]; int from = 0; uint32_t runs = 0;       // all bits if a run goes on

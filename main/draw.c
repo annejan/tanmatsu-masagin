@@ -37,9 +37,10 @@ bool draw_init(void) {
         const esp_err_t r = esp_async_memcpy_install_gdma_axi(&c, &w->dma); if (r != ESP_OK) { w->dma = NULL; ESP_LOGE(TAG, "No DMA copy: %s", esp_err_to_name(r)); }
     }
     // What the glow needs. Without the third strip a core waits for its copy; without the rest there is no glow.
+    // What is taken in the chip after this (sound, tasks, the card) came to 25 KB in a whole show: with 35 KB left behind the third strips, 10 KB stay free.
     cells = heap_caps_aligned_calloc(128, STRIPS, sizeof *cells, MALLOC_CAP_SPIRAM); for (int i = 0; i < 2; i++) if (!(worker[i].room = inside(sizeof(glow_room_t)))) { ESP_LOGW(TAG, "No memory for the glow"); cells = NULL; }
     if (cells) { const int bad = glow_test(worker[0].strip[0], worker[0].strip[1], worker[0].room); ESP_LOGI(TAG, "Glow: %d values differ from C", bad); if (bad) cells = NULL; }
-    if (cells && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 2 * STRIP * 2 + 24 * 1024) for (int i = 0; i < 2; i++) if ((worker[i].strip[2] = inside(STRIP * 2))) { worker[i].strips = 3; xSemaphoreGive(worker[i].idle); }
+    if (cells && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 2 * STRIP * 2 + 35 * 1024) for (int i = 0; i < 2; i++) if ((worker[i].strip[2] = inside(STRIP * 2))) { worker[i].strips = 3; xSemaphoreGive(worker[i].idle); }
     ESP_LOGI(TAG, "Strips for each core: %d and %d; %u bytes left in the chip", worker[0].strips, worker[1].strips, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return xTaskCreatePinnedToCore(helper_task, "helper", 6144, NULL, 5, &helper, 1) == pdPASS;
 }

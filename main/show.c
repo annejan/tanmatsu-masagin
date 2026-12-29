@@ -42,7 +42,7 @@ static const mat_t IDENT = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0,
 static inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 static inline float absmod(float v) { return v >= 0 ? v - floorf(v) : 1.f - (-v - floorf(-v)); }
 
-static FASTMEM void mul(mat_t *r, const mat_t *a, const mat_t *b) {
+static void mul(mat_t *r, const mat_t *a, const mat_t *b) {
     mat_t t;
     for (int i = 0; i < 4; i++) {
         const float x = a->m[i][0], y = a->m[i][1], z = a->m[i][2], w = a->m[i][3];
@@ -102,7 +102,7 @@ static void route(const show_t *s, int i, float pos, float *o) {
     float d = p[hi].length - p[lo].length, k = d > 0 ? (pos - p[lo].length) / d : 0; o[0] = p[lo].x + (p[hi].x - p[lo].x) * k; o[1] = p[lo].y + (p[hi].y - p[lo].y) * k;
 }
 
-static FASTMEM void run(show_t *s, const show_op_t *o, mat_t *m, float time) {
+static void run(show_t *s, const show_op_t *o, mat_t *m, float time) {
     if (o->op == OP_MUL) { mul(&m[o->index2], &m[o->index2], &m[o->index]); return; }
     if (o->op == OP_IDENTITY) { m[o->index] = IDENT; return; }
     if (o->op == OP_STORE) { m[o->index] = m[o->index2]; return; }
@@ -149,7 +149,7 @@ static state_t *state(show_t *s, int i) {
     return s->st[i];
 }
 
-static FASTMEM void step_entity(show_t *s, int i) {
+static void step_entity(show_t *s, int i) {
     const show_entity_t *e = &s->ent[i]; float t = s->time - e->delay; if (!alive(e, t)) return;
     state_t *q = state(s, i); if (!q || q->stamp == s->stamp) return;
     if (e->parent >= 0) {
