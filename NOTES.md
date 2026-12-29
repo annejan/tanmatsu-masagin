@@ -188,6 +188,7 @@ The release build of the same commit is on the badge, in AppFS and on the card, 
 - Four seconds under 20 a second (27 with 0.1.2): at 62 and 66 s (scene 3), 349 s (12) and 355 s (13). Scene 13: 28.7 a second, scene 15: 25.5.
 - Internal memory 13,195 bytes at the least. Stacks left: helper 1,316 bytes (1,956 in the run before), film 6,204.
 - AppFS was full, and the test build needs 11 pages: Descent 3 left it for the run (the card has the same build) and came back after it.
+- The release build of the same source (f6509fa) was then watched on the badge by the owner, with sound: it looks and sounds right.
 
 ## Lessons for the skill
 
