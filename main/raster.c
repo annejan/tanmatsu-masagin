@@ -1014,9 +1014,26 @@ static FASTMEM bool layered(walk_t walk, raster_work_t *w, uint16_t *out) {
     }
     return true;
 }
+// The ground: a shaded shape that covers the whole strip and whose colours hardly change down the strip, as the still one behind scene 15. It is worked out for the four
+// rows of the dither, and these are written down the strip. false: it is not such a shape, and nothing was drawn. The conditions: no areas under two pixels; at most four
+// areas, all of them with colours not too steep, alike in all rows of the strip (each channel changes by less than the hundredth part of a level) and there in all
+// four rows that are worked out. Not looked at: that the areas have the same colour where they meet. A hard step along a slanted seam between two of them would come out
+// as steps of four rows; the show has none (all pictures compared).
+static __attribute__((noinline)) bool ground(raster_work_t *w, const cmd_t *k, int strip, uint16_t *out) {
+    const unsigned at = (unsigned)(strip - k->strip); if (k->kind != K_SHADED || at >= k->strips || k->specks[at]) return false;
+    const int top = strip * STRIP_ROWS; int n = 0; for (const tref_t *l = k->tris[at]; l; l = l->next) if (++n > 4 || !l->t->easy || !l->t->alike || l->t->from > top || l->t->to < top + STRIP_ROWS) return false;
+    have_none(w, 15); w->strip = strip; shade(w, k, strip, 15);
+    for (int r = 0; r < 4; r++) {
+        uint16_t *c = w->shade[r], *p = out + r * PANEL_W; gaps(w, k, p + BORDER, r, 0, VIEW_W); for (int i = 0; i < BORDER; i++) c[i] = c[BORDER + VIEW_W + i] = 0;
+        vec_spread(p, PANEL_W * 4, c, PANEL_W / 8);
+    }
+    return true;
+}
+_Static_assert(STRIP_ROWS == 16, "four times the four rows of the dither");
 FASTMEM void raster_strip(raster_t *q, raster_work_t *w, int strip, uint16_t *out) {
-    vec_fill(out, PANEL_W * STRIP_ROWS / 8, q->bg); if (q->bg) for (int r = 0; r < STRIP_ROWS; r++) { uint16_t *p = out + r * PANEL_W; fill(p, BORDER, 0); fill(p + BORDER + VIEW_W, BORDER, 0); }
-    w->masked = false; w->filled = q->bg; bool layers; walk_t walk = {.q = q, .strip = strip, .black = !q->bg}; walk.first = hidden(q, strip, &layers);
+    bool layers; walk_t walk = {.q = q, .strip = strip, .black = !q->bg}; walk.first = hidden(q, strip, &layers); w->masked = false; w->filled = q->bg;
+    if (walk.first >= 0 && ground(w, &q->cmd[walk.first], strip, out)) { walk.first++; walk.black = false; w->filled = 0xffff; }
+    else { vec_fill(out, PANEL_W * STRIP_ROWS / 8, q->bg); if (q->bg) for (int r = 0; r < STRIP_ROWS; r++) { uint16_t *p = out + r * PANEL_W; fill(p, BORDER, 0); fill(p + BORDER + VIEW_W, BORDER, 0); } }
     if (layers && layered(walk, w, out)) return;
     for (int i = 0; i < RASTER_PARTS; i++) {
         int cmd = -1; bool skip = false;
