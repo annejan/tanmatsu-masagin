@@ -42,12 +42,15 @@ bool draw_init(void) {
     if (cells) { const int bad = glow_test(worker[0].strip[0], worker[0].strip[1], worker[0].room); ESP_LOGI(TAG, "Glow: %d values differ from C", bad); if (bad) cells = NULL; }
     if (cells && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 2 * STRIP * 2 + 35 * 1024) for (int i = 0; i < 2; i++) if ((worker[i].strip[2] = inside(STRIP * 2))) { worker[i].strips = 3; xSemaphoreGive(worker[i].idle); }
     ESP_LOGI(TAG, "Strips for each core: %d and %d; %u bytes left in the chip", worker[0].strips, worker[1].strips, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    return xTaskCreatePinnedToCore(helper_task, "helper", 6144, NULL, 5, &helper, 1) == pdPASS;
+    return xTaskCreatePinnedToCore(helper_task, "helper", 6656, NULL, 5, &helper, 1) == pdPASS;
 }
 void draw_by_cpu(bool on) { by_cpu = on; }
 uint32_t draw_helper_stack(void) { return uxTaskGetStackHighWaterMark(helper); }
 
-static void geometry(int core) { (void)core; for (int i; (i = atomic_fetch_add(&next, 1)) < RASTER_PARTS;) raster_geometry(now, i); }
+// The parts of the geometry in the order of what they took in the last picture, the longest first: one that begins last lets the other core wait for all of it.
+static uint32_t took[RASTER_PARTS]; static uint8_t order[RASTER_PARTS];      // took: microseconds
+static void longest_first(void) { for (int i = 0; i < RASTER_PARTS; i++) { int j = i; for (; j && took[order[j - 1]] < took[i]; j--) order[j] = order[j - 1]; order[j] = (uint8_t)i; } }
+static void geometry(int core) { (void)core; for (int i; (i = atomic_fetch_add(&next, 1)) < RASTER_PARTS;) { const int part = order[i]; const int64_t from = esp_timer_get_time(); raster_geometry(now, part); took[part] = (uint32_t)(esp_timer_get_time() - from); } }
 static void send(worker_t *w, int i, uint16_t *s) { if (by_cpu || !w->dma || esp_async_memcpy(w->dma, to + i * STRIP, s, STRIP * 2, copied, w->idle) != ESP_OK) { memcpy(to + i * STRIP, s, STRIP * 2); esp_cache_msync(to + i * STRIP, STRIP * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M); xSemaphoreGive(w->idle); } }
 static void all_sent(worker_t *w) { for (int i = 0; i < w->strips; i++) xSemaphoreTake(w->idle, portMAX_DELAY); for (int i = 0; i < w->strips; i++) xSemaphoreGive(w->idle); }
 static uint16_t *strip_of(worker_t *w, int *turn) { xSemaphoreTake(w->idle, portMAX_DELAY); uint16_t *s = w->strip[*turn]; if (++*turn == w->strips) *turn = 0; return s; }      // copies end in the order they began: this one is free
@@ -96,7 +99,7 @@ void draw_glow(int strength) { glows = cells ? strength : 0; }
 void draw_picture(show_t *s, raster_t *r, float time, uint16_t *panel, draw_us_t *us) {
     if (played.show != s || played.time != time) play(s, time);
     played.show = NULL; const uint32_t script = played.us;
-    const int64_t b = esp_timer_get_time(); now = r; to = panel; raster_begin(r, played.d, played.n, played.bg); both(geometry);
+    const int64_t b = esp_timer_get_time(); now = r; to = panel; raster_begin(r, played.d, played.n, played.bg); longest_first(); both(geometry);
     const int64_t c = esp_timer_get_time(); if (glows) for (int i = 0; i < STRIPS; i++) atomic_store(&ready[i], false);
     both(strips_and_next);
     if (us) { us->play = script; us->geometry = (uint32_t)(c - b); us->strips = (uint32_t)(esp_timer_get_time() - c); us->work = raster_stats(r); }

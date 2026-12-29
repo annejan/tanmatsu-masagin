@@ -212,7 +212,8 @@ static inline bool all_out(const stroke_t *a, const stroke_t *b, const stroke_t 
     return (a->r <= 0 && b->r <= 0 && c->r <= 0) || (a->r >= PANEL_H * 256 && b->r >= PANEL_H * 256 && c->r >= PANEL_H * 256) || (a->c <= 0 && b->c <= 0 && c->c <= 0) || (a->c >= VIEW_W && b->c >= VIEW_W && c->c >= VIEW_W);
 }
 // A stroke that grows: of each triangle only the part that the stroke has reached (the original does this with a texture).
-static void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h, const float *g) {
+// Not inline: its 800 bytes of stack would lie under every shaded triangle too, which is split up to twelve deep.
+static __attribute__((noinline)) void growing(raster_t *q, part_t *p, sink_t *s, const show_mesh_t *m, const float *h, const float *g) {
     const uint16_t *t = q->tri + m->triangle * 3; const show_vertex_t *v = q->vertex + m->vertex; pen_t pen = {.s = s}; p->st.triangles += m->triangles;
     part_of_stroke_t two[2], *last = &two[0], *now = &two[1]; last->n = 0;
     stroke_t kept[16], spare[3]; for (int j = 0; j < 16; j++) kept[j].number = -1;      // triangles beside each other share corners: the last ones, by their number
