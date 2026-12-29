@@ -1144,6 +1144,7 @@ static bool plane_of(const show_vertex_t *v, const uint16_t *list, int n, const 
     return true;
 }
 // From each triangle that has no patch yet: its neighbours are taken in one by one while all of this fits. wait: neighbours to ask; list: the corners in the patch.
+atomic_uint raster_opened;
 static __attribute__((noinline, cold)) void patches_make(raster_t *q, const show_t *show) {
     const show_file_t *file = show_file(show); const uint32_t meshes = file->sec[SEC_MESHES].count; uint32_t most = 0, corners = 0;
     for (uint32_t i = 0; i < meshes; i++) if (q->mesh[i].vertices >> 31) { if (q->mesh[i].triangles > most) most = q->mesh[i].triangles; if ((q->mesh[i].vertices & 0x7fffffff) > corners) corners = q->mesh[i].vertices & 0x7fffffff; }
@@ -1151,11 +1152,11 @@ static __attribute__((noinline, cold)) void patches_make(raster_t *q, const show
     q->patch = ALLOC(MAX_PATCHES * sizeof *q->patch); q->hull = ALLOC(MAX_HULL * sizeof *q->hull); q->patch_of = ALLOC((meshes + 1) * sizeof *q->patch_of);
     float (*box)[4] = ALLOC(most * sizeof *box), (*many)[4] = ALLOC((most / 32 + 1) * sizeof *many); uint16_t *of = ALLOC(most * 2), *wait = ALLOC(most * 2), *asked = ALLOC(most * 2), *next = ALLOC(most * 6), *head = ALLOC(corners * 2), *list = ALLOC(corners * 2), *in = ALLOC(corners * 2);
     if (!q->patch || !q->hull || !q->patch_of || !box || !many || !of || !wait || !asked || !next || !head || !list || !in) { free(q->patch); q->patch = NULL; goto end; }
-    uint32_t used = 0, points = 0;
+    uint32_t used = 0, points = 0, all = 0, past = 0; for (uint32_t i = 0; i < meshes; i++) if (q->mesh[i].vertices >> 31) all += q->mesh[i].triangles;
     for (uint32_t i = 0; i < meshes; i++) {
         q->patch_of[i] = used; const show_mesh_t *m = &q->mesh[i]; if (!(m->vertices >> 31) || !m->triangles) continue;
         net_t net = {q->vertex + m->vertex, q->tri + m->triangle * 3, m->triangles, (const float (*)[4])box, (const float (*)[4])many, of, fmaxf(m->box[2] - m->box[0], m->box[3] - m->box[1]) * (1 / 150.f)}; const show_vertex_t *v = net.v; const uint16_t *t = net.t;
-        const uint32_t n = net.n, first = used, begin = points, count = m->vertices & 0x7fffffff; bool good = true; for (uint32_t j = 0; j < n * 3; j++) if (v[t[j]].argb < 0xfc000000u) good = false;
+        const uint32_t n = net.n, before = past; past += n; const uint32_t first = used, begin = points, count = m->vertices & 0x7fffffff; bool good = true; for (uint32_t j = 0; j < n * 3; j++) if (v[t[j]].argb < 0xfc000000u) good = false;
         if (!good) continue;
         memset(of, 0, n * 2); memset(asked, 0, n * 2); memset(head, 0xff, count * 2); memset(in, 0, count * 2);
         for (uint32_t j = n * 3; j--;) { next[j] = head[t[j]]; head[t[j]] = (uint16_t)j; }
@@ -1163,6 +1164,7 @@ static __attribute__((noinline, cold)) void patches_make(raster_t *q, const show
         const float spare = (m->box[2] - m->box[0]) * (m->box[3] - m->box[1]) * (1 / 2000.f);
         for (uint32_t seed = 0; seed < n && good; seed++) {
             if (of[seed]) continue;
+            atomic_store(&raster_opened, (uint32_t)((uint64_t)(before + seed) * 1000 / all));
             if (used == MAX_PATCHES) { good = false; break; }
             patch_t *o = &q->patch[used]; const int me = (int)(used - first) + 1; hull_t h = {.n = 3, .p = {corner_at(&net, seed * 3), corner_at(&net, seed * 3 + 1), corner_at(&net, seed * 3 + 2)}}; float area = turn_of(h.p[0], h.p[1], h.p[2]) * .5f; if (area == 0) continue;
             for (int j = 0; j < 3; j++) { const float z = o->one[j] = colour_of(&v[t[seed * 3]], j), a = colour_of(&v[t[seed * 3 + 1]], j) - z, b = colour_of(&v[t[seed * 3 + 2]], j) - z, k = .5f / area; const show_point_t *c = h.p; o->x[j] = (a * (c[2].y - c[0].y) - b * (c[1].y - c[0].y)) * k; o->y[j] = (b * (c[1].x - c[0].x) - a * (c[2].x - c[0].x)) * k; }

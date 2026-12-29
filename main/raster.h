@@ -6,6 +6,7 @@
 //   raster_geometry(r, part)            one call for each part, on any core: corners to the picture, edges sorted into strips
 //   raster_strip(r, work, strip, out)   one call for each strip, when all parts are done: fills PANEL_W * STRIP_ROWS words
 #pragma once
+#include <stdatomic.h>
 #include "show.h"
 
 enum { PANEL_W = 480, PANEL_H = 800, STRIP_ROWS = 16, STRIPS = PANEL_H / STRIP_ROWS, BORDER = 15, VIEW_W = PANEL_W - 2 * BORDER, RASTER_PARTS = 12 };
@@ -15,6 +16,7 @@ typedef struct raster_work raster_work_t;   // what one core needs while it draw
 
 typedef struct { uint32_t edges, pieces, dropped, triangles, vertices, meshes; } raster_stats_t;
 
+extern atomic_uint raster_opened;          // how far raster_open is with a show's triangles, in 1/1000: for a bar on the other core
 raster_t *raster_open(const show_t *, uint32_t pool_bytes);     // the pool holds the edges of one picture. Joins the show's shaded triangles into larger areas: 1.2 s on the badge for the whole show
 void raster_close(raster_t *);
 uint32_t raster_work_size(void);

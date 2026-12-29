@@ -111,9 +111,10 @@ static void not_whole(const char *name, const char *what) { static char m[320]; 
 // mean of the last twelve, without their longest, fits, and the longest is no more than half a refresh over: else the next one like that brings
 // the longer pace back after a few pictures, and such short changes are seen more than a steady slower pace. What to expect is the second longest of
 // the last four, or the last one, but of that no more than a quarter over the other: a single very long picture costs one late picture and not
-// seconds of a slow show.
+// seconds of a slow show, and no picture counts for more than MOST refreshes.
 static int pace_next(int us, int ahead) {
-    enum { N = 12, SPARE = 2000 }; static int last[N]; static unsigned n; static int hold = 1; last[n++ % N] = us; const int k = n < N ? (int)n : N, period = (int)panel_period_us; int sum = 0, most = 0, a = 0, b = 0;
+    enum { N = 12, SPARE = 2000, MOST = 5 }; static int last[N]; static unsigned n; static int hold = 1; const int period = (int)panel_period_us; if (us > MOST * period) us = MOST * period;
+    last[n++ % N] = us; const int k = n < N ? (int)n : N; int sum = 0, most = 0, a = 0, b = 0;
     for (int i = 0; i < k; i++) { sum += last[i]; if (last[i] > most) most = last[i]; }
     for (int i = 1; i <= 4 && i <= k; i++) { const int v = last[(n - (unsigned)i) % N]; if (v > a) { b = a; a = v; } else if (v > b) b = v; }
     const int mean = k > 1 ? (sum - most) / (k - 1) : us, top = b + b / 4, expect = (k < 2 || (us > b && us < top) ? us : us > b ? top : b) + SPARE;
@@ -174,13 +175,16 @@ static void film_task(void *arg) {
     while (bar.fd >= 0) if (!more(&bar)) not_whole("loader.dat", SAY_READ);
     show_t *loader = show_open(bar.data, bar.size, PANEL_H, PANEL_W); if (!loader) not_whole("loader.dat", SAY_BROKEN);
     raster_t *r = raster_open(loader, BAR_POOL); if (!r) fatal(SAY_MEMORY);
-    const uint32_t all = dat.size + ogg.size; opened.dat = &dat; if (!(opened.done = xSemaphoreCreateBinary())) fatal(SAY_MEMORY);
-    while (dat.fd >= 0 || ogg.fd >= 0) {
-        const bool first = dat.fd >= 0; if (!more(first ? &dat : &ogg)) not_whole(first ? "masagin.dat" : "masagin.ogg", SAY_READ);
+    const uint32_t opening = 5 << 20, all = dat.size + ogg.size + opening; opened.dat = &dat;          // opening takes about as long as reading so many bytes: the bar counts it too
+    int read_in = 0; bool ready = false; int64_t drawn = 0; if (!(opened.done = xSemaphoreCreateBinary())) fatal(SAY_MEMORY);
+    while (dat.fd >= 0 || ogg.fd >= 0 || !ready) {
+        const bool first = dat.fd >= 0; if (dat.fd < 0 && ogg.fd < 0) { if (!read_in) read_in = (int)((esp_timer_get_time() - born) / 1000); } else if (!more(first ? &dat : &ogg)) not_whole(first ? "masagin.dat" : "masagin.ogg", SAY_READ);
         if (first && dat.fd < 0 && xTaskCreatePinnedToCore(open_task, "open", 6144, NULL, 1, NULL, 1) != pdPASS) open_show();
-        keys(); const float t = 100.f * (float)((uint64_t)(dat.at + ogg.at) * 1000 / all) / 1000; const int i = panel_free(); draw_picture(loader, r, t < .1f ? .1f : t, panel_buffer(i), NULL); panel_show(i, 0);
+        if (!first && !ready) ready = xSemaphoreTake(opened.done, 0) == pdTRUE;
+        const int64_t now = esp_timer_get_time(); if (!first && !ready && now - drawn < 100000) { if (ogg.fd < 0) vTaskDelay(1); continue; }       // the bar ten times a second: more would take time from the opening
+        drawn = now; keys(); const uint32_t past = dat.at + ogg.at + (ready ? opening : opening / 1000 * atomic_load(&raster_opened)); const float t = 100.f * (float)((uint64_t)past * 1000 / all) / 1000; const int i = panel_free(); draw_picture(loader, r, t < .1f ? .1f : t, panel_buffer(i), NULL); panel_show(i, 0);
     }
-    const int read_in = (int)((esp_timer_get_time() - born) / 1000); xSemaphoreTake(opened.done, portMAX_DELAY); const int loaded = (int)((esp_timer_get_time() - born) / 1000);
+    const int loaded = (int)((esp_timer_get_time() - born) / 1000); if (!read_in) read_in = loaded;
     raster_close(r); show_close(loader); heap_caps_free(bar.data); show_t *s = opened.show; if (!s) not_whole("masagin.dat", SAY_BROKEN);
     if (!(r = opened.raster)) fatal(SAY_MEMORY);
     if (!sound_open(ogg.data, ogg.size) || sound_length() < 470) not_whole("masagin.ogg", SAY_BROKEN);
