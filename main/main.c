@@ -35,6 +35,7 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "freertos/timers.h"
 #include "hal/wdt_hal.h"
@@ -52,7 +53,7 @@
 #define OWN SD "/masagin"
 #define STORE SD "/apps/com.annejan.masagin"
 static const char TAG[] = "masagin";
-enum { POOL = 6 << 20, SCENES = 16 };
+enum { POOL = 6 << 20, BAR_POOL = 1 << 19, SCENES = 16 };       // the bar while loading takes 98 KB of its pool
 #define SCENE_S (64 * 60 / 130.f)
 static int scene_of(float t) { const int k = (int)(t / SCENE_S); return k < 0 ? 0 : k < SCENES ? k : SCENES - 1; }
 static bool card, crashed; static QueueHandle_t events; static TaskHandle_t film;
@@ -144,6 +145,12 @@ static void bench(show_t *s, raster_t *r, FILE *f) {        // each time: ten pi
 }
 #endif
 
+// Joining the triangles of the show (raster_open) takes a core about 1.2 s. It is done while the music still loads and the bar moves: in a task of the lowest
+// priority on the helper's core, so that the bar's pictures go before it. The whole of masagin.dat is there by then, and nobody else has these two.
+static struct { const file_t *dat; show_t *show; raster_t *raster; SemaphoreHandle_t done; } opened;
+static void open_show(void) { opened.show = show_open(opened.dat->data, opened.dat->size, PANEL_H, PANEL_W); if (opened.show) opened.raster = raster_open(opened.show, POOL); xSemaphoreGive(opened.done); }
+static void open_task(void *arg) { (void)arg; open_show(); vTaskDelete(NULL); }
+
 static struct { uint32_t n, late, worst, refreshes, dropped; uint64_t us, play, geometry, strips; } sum[SCENES];
 static void film_task(void *arg) {
     (void)arg; const int64_t born = esp_timer_get_time(); bsp_input_get_queue(&events); raise_keyboard();
@@ -160,15 +167,16 @@ static void film_task(void *arg) {
     if (ogg.fd < 0) { if (ogg.size) fatal(SAY_MEMORY); not_whole("masagin.ogg", SAY_GONE); }
     while (bar.fd >= 0) if (!more(&bar)) not_whole("loader.dat", SAY_READ);
     show_t *loader = show_open(bar.data, bar.size, PANEL_H, PANEL_W); if (!loader) not_whole("loader.dat", SAY_BROKEN);
-    raster_t *r = raster_open(loader, POOL); if (!r) fatal(SAY_MEMORY);
-    const uint32_t all = dat.size + ogg.size;
+    raster_t *r = raster_open(loader, BAR_POOL); if (!r) fatal(SAY_MEMORY);
+    const uint32_t all = dat.size + ogg.size; opened.dat = &dat; if (!(opened.done = xSemaphoreCreateBinary())) fatal(SAY_MEMORY);
     while (dat.fd >= 0 || ogg.fd >= 0) {
         const bool first = dat.fd >= 0; if (!more(first ? &dat : &ogg)) not_whole(first ? "masagin.dat" : "masagin.ogg", SAY_READ);
+        if (first && dat.fd < 0 && xTaskCreatePinnedToCore(open_task, "open", 6144, NULL, 1, NULL, 1) != pdPASS) open_show();
         keys(); const float t = 100.f * (float)((uint64_t)(dat.at + ogg.at) * 1000 / all) / 1000; const int i = panel_free(); draw_picture(loader, r, t < .1f ? .1f : t, panel_buffer(i), NULL); panel_show(i, 0);
     }
-    const int loaded = (int)((esp_timer_get_time() - born) / 1000); raster_close(r); show_close(loader); heap_caps_free(bar.data);
-    show_t *s = show_open(dat.data, dat.size, PANEL_H, PANEL_W); if (!s) not_whole("masagin.dat", SAY_BROKEN);
-    if (!(r = raster_open(s, POOL))) fatal(SAY_MEMORY);
+    const int read_in = (int)((esp_timer_get_time() - born) / 1000); xSemaphoreTake(opened.done, portMAX_DELAY); const int loaded = (int)((esp_timer_get_time() - born) / 1000);
+    raster_close(r); show_close(loader); heap_caps_free(bar.data); show_t *s = opened.show; if (!s) not_whole("masagin.dat", SAY_BROKEN);
+    if (!(r = opened.raster)) fatal(SAY_MEMORY);
     if (!sound_open(ogg.data, ogg.size) || sound_length() < 470) not_whole("masagin.ogg", SAY_BROKEN);
     float from = 0, end = sound_length();
 #if TEST
@@ -193,7 +201,7 @@ static void film_task(void *arg) {
 #endif
     if (!started) fatal(SAY_SOUND);
     while (!sound_ready()) vTaskDelay(1);
-    NOTE("Loaded in %d ms; refresh %u us; internal %u free, largest %u; PSRAM %u free", loaded, (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    NOTE("Loaded in %d ms, %d of them after the last file; refresh %u us; internal %u free, largest %u; PSRAM %u free", loaded, loaded - read_in, (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
     uint32_t last = panel_refreshes() + 1, plan = last, pictures = 0, late = 0, second = 0, second_us = 0; int hold = 1; int64_t beat = esp_timer_get_time(); const int64_t began = beat; float slowest = 1e9f, planned = -1;
     for (;;) {
