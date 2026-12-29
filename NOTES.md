@@ -147,6 +147,32 @@ The release build of the same commit is on the badge, in AppFS and on the card, 
   multiplied single pixels by eight (60.4 s slower).
 - Checks: 291 pictures compared after each step; vectors as C at 12 places; address and undefined-behaviour sanitizers clean; both builds; REUSE.
 
+**2026-12-29, four speed-ups put together** (after 152444e), PC and simulator only, not on a badge yet:
+- Edges and masks: shapes that lie under an empty part of their mask are left out; pieces of a row go in one call; empty blocks of 32 pixels are passed over.
+- Shaded shapes: neighbouring triangles whose colours lie in one plane are joined to convex areas when the show is opened (`patches_make`). That takes about 1.2 s on the badge [est],
+  so it runs on the helper's core while the music still loads. The log says how much of the loading came after the last file.
+- Strips with layers: a set of bits for each shape and row; opaque shapes are painted only where they show. The still ground of scene 15 is worked out for four rows of a strip (`ground`).
+- `edge` is no longer inline in the three outlines: 14 KB less code in the chip's memory, no slower. What takes under 3 % of the instructions stays in flash (`SELDOM`),
+  and so does the player (show.c). Code of raster.c in the chip: 45,514 bytes (0.1.2: 45,990; the commits after it: 67,386). The heap begins 5.9 KB earlier than in 0.1.2, so about 21 KB
+  should be left at the least [est; 16.2 KB with 0.1.2]. Compare with the last version that ran on the badge, not with the last commit. What reading flash costs is a model, 1,300 cycles for
+  128 bytes [est]: 0.13 ms a picture. Not measured on the badge.
+- The third strips are taken only when 35 KB stay free behind them (24 before): what comes after that took 25 KB with 0.1.2.
+- Pace: a finished picture waits for its refresh by itself, so that the next one starts at once; `pace_next` goes by the mean and by the reserve. It goes shorter only when
+  the longest of the last twelve is no more than half a refresh over: in a model of the panel that takes the changes of pace in scene 15 from 40 to 6, for 26.0 to 25.4 pictures a second.
+  The log has the late flips each second, and in RESULT by how much, the waits that were given up (must be 0), and the changes of pace of each scene.
+- Milliseconds a picture in the simulator, before and after: scene 13 (8 times) 32.0, 25.8; scene 15 (7 times) 47.7, 29.1; 60.4 s 62.0, 58.9; 199 s 26.1, 16.8; 425.9 s 71.1, 42.4.
+- A crash that no PC run could show: a shape that touches nothing but the last column gave the vector loops no block at all, and they count down before they look (14 of 106,561 pictures
+  of scene 13, drawn 3,600 times a second). `first_block` keeps one, and the C twins now stop the PC's player at a count under one: none in 220,000 pictures. Such a scan belongs to each change there.
+- The test of a vector function must fail when the function is broken on purpose. The one of `vec_copy` copied only zeros, and the ones with empty blocks had no block with a single pixel.
+- A vector that is stored and loaded again within 16 instructions, where the old value would matter: 34,423 loads in 33 pictures before (`vec_add_part`, `vec_mul_part`), none now.
+- Tried without a gain, and not kept: the compiler options -fno-tree-loop-distribute-patterns, -fsched-pressure and -fira-loop-pressure (1 % in scene 15 at first, 0.2 % once the amounts
+  of a layered strip are written without memset).
+- Checks: every other picture of the show at 60 a second against the old renderer: 0.35 % of the pixels differ, 55,000 of them (of 5,460 million) by more than one step, single pixels at edges.
+  Against the original scene 13 is nearer than before; scene 15 is nearer at the edges and 0.2 to 0.5 % farther in square error, by single steps in its gradients. Vectors as C at 19 times;
+  address and undefined-behaviour sanitizers clean; both builds.
+- Not repaired: in scenes 6 and 13 a few pixels (117 in 28,800 pictures) that a shape covers in part away from its edges take a colour that an earlier strip left. Older than these commits.
+  A repair was tried and took them all away, but it costs 0.8 ms a picture in scene 13.
+
 ## Lessons for the skill
 
 - A cost model that was fitted to another port gave each scene's mean to 0.8 to 1.3 times. Divide measured by simulated once for each scene after the first badge run, and use that factor for what comes later. Source: SCOUT.md, table. Badge: the first run yes, the use of the factor not yet. Belongs: diagnostics.md.
