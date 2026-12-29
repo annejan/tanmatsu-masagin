@@ -26,7 +26,7 @@
 
 #define FULL 2048                       // the area sum of a pixel that is covered whole. The show lays up to 9 layers of one shape over each other; 16 bits hold 15
 #define NEAR .125f                      // what is nearer than this is not drawn, as in the original
-enum { BLOCK = 32768, WORDS = (VIEW_W + 2 + 31) / 32, PIECES = 31, MAX_CMDS = 1024, MASK_W = (VIEW_W + 3) & ~3, SEEN = 12, LIST = 3584,
+enum { BLOCK = 32768, WORDS = (VIEW_W + 2 + 31) / 32, PIECES = 31, MAX_CMDS = 1024, MASK_W = (VIEW_W + 3) & ~3, LIST = 6464,
     LEAD = 7, ACROSS = (LEAD + VIEW_W + 2 + 7) & ~7,     // the sums of a row begin LEAD cells early: then they lie on 16 bytes where the pixels do
     DENSE = 48,                                         // so many pieces of a shape in a strip: no marks, all columns by eight
     HULL = 24 };                                        // so many corners of a patch at the most
@@ -35,7 +35,7 @@ enum { BLOCK = 32768, WORDS = (VIEW_W + 2 + 31) / 32, PIECES = 31, MAX_CMDS = 10
 typedef struct { uint16_t c0, c1, r0, r1; } piece_t;     // columns in 1/128, rows in 1/256 from the top of the strip; r0 > r1 is an edge that goes up. r0 == r1 starts a command: c0 is its number, c1 how many pieces it has here
 typedef struct chunk { struct chunk *next; uint32_t count; piece_t p[PIECES]; } chunk_t;
 typedef struct { float until, n, k; } side_t;            // one side of an area: its column is n + k * row, for the rows before until
-typedef struct { float base[4], dr[4], dc[4], top, bottom; int32_t step[3]; int16_t from, to; uint8_t left, one; bool easy, alike; side_t side[]; } area_t;      // a convex area of one plane of colour. Red, blue in 1/2048 of 31, green in 1/65536 of 63, alpha in 1/256 of 64: base + dr * row + dc * column. from, to: the rows whose middle it has; the sides on the left, then the others, each from the top down. one: the only channel that changes along a row, or 3; alike: the rows of a strip are the same but for the dither, to 1/512 of a level
+typedef struct { float base[4], dr[4], dc[4], top, bottom; int32_t step[3]; int16_t from, to; uint8_t left, one, first, last; bool easy, alike; side_t side[]; } area_t;      // a convex area of one plane of colour. Red, blue in 1/2048 of 31, green in 1/65536 of 63, alpha in 1/256 of 64: base + dr * row + dc * column. from, to: the rows whose middle it has; the sides on the left, then the others, each from the top down. first, last: the words of a strip's bits (more_t) that it may touch. one: the only channel that changes along a row, or 3; alike: the rows of a strip are the same but for the dither, to 1/512 of a level
 typedef struct tref { struct tref *next; const area_t *t; } tref_t;
 typedef struct { float x[3], y[3], one[3]; uint32_t corner, corners; } patch_t;      // triangles of a shape beside each other with one plane of colour, as one convex outline: red, green, blue, 0 to 255, are one at the first corner, and x and y are what they change by
 typedef struct speck { struct speck *next; uint16_t col, color; uint8_t cols, row, rows, veil; } speck_t;       // a shaded area under two pixels in size with no pixel's middle in it: where it is in the strip, and its colour
@@ -57,8 +57,8 @@ struct raster {
     const show_t *show; const uint32_t *loop; const show_point_t *point; const uint16_t *tri; const show_vertex_t *vertex; const show_mesh_t *mesh; patch_t *patch; show_point_t *hull; uint32_t *patch_of;      // patches of mesh i: from patch_of[i] to patch_of[i + 1]
     const show_draw_t *draw; int draws; uint16_t bg; part_t part[RASTER_PARTS]; cmd_t cmd[MAX_CMDS];
 };
-// a strip where shaded shapes have others on top: first all runs in a list, then what stays visible, then the pixels
-typedef struct { uint32_t cover[STRIP_ROWS][WORDS], seen[SEEN][STRIP_ROWS][WORDS], list[LIST]; uint16_t tint[3], part[3][512]; } more_t;       // part: one full channel by coverage, for the colour in tint
+// a strip where shaded shapes have others on top: first the bits of all shapes in a list, then what shows of each, then the pixels. shown: the rows where something of the shape in hand shows, for each word
+typedef struct { uint32_t cover[STRIP_ROWS][WORDS], list[LIST]; uint16_t shown[WORDS], tint[3], part[3][512]; } more_t;       // part: one full channel by coverage, for the colour in tint
 struct raster_work {
     more_t *more;
     _Alignas(16) int16_t acc[STRIP_ROWS][ACROSS]; uint32_t mark[STRIP_ROWS][WORDS]; uint32_t rows; int left, right, cross; bool dense;     // the rows and the columns (in 1/128) that the shape in hand touched; cross: the height of all its edges together, in 1/256
@@ -67,8 +67,8 @@ struct raster_work {
     _Alignas(16) uint16_t shade[STRIP_ROWS][PANEL_W]; uint8_t veil[STRIP_ROWS][VIEW_W];      // colours of a shaded shape, and its alpha where that changes
     uint32_t have[STRIP_ROWS][WORDS], had;                                   // which of them are there, and in which rows there are some
     uint16_t filled; const uint16_t *part;                // the channels that something was painted in; the table in hand
-    const uint32_t (*see)[WORDS];                       // what is visible of the shape in hand, or NULL
-    int used; bool full;                                // of the list
+    const uint32_t (*under)[WORDS];                     // what hides parts of the shape in hand, or NULL
+    int used, amounts; bool full;                       // of the list: words from its begin, bytes from its end
     _Alignas(16) uint16_t part_of[(LEAD + VIEW_W + 7) & ~7];      // how much of each pixel of a row, of 64
 };
 
@@ -263,11 +263,12 @@ static bool speck(part_t *p, cmd_t *k, float lo, float hi, float l, float g, con
 }
 static inline area_t *area_new(part_t *p, int corners) { area_t *n = take(p, sizeof *n + (uint32_t)corners * sizeof(side_t)); return n; }
 // The outline of an area, from its corners in turn, and the strips that it is in. right: from the top on, the corners go down the right side.
-static bool area_put(part_t *p, cmd_t *k, area_t *n, const float *c, const float *r, int corners, bool right, float lo, float hi) {
+static bool area_put(part_t *p, cmd_t *k, area_t *n, const float *c, const float *r, int corners, bool right, float lo, float hi, float l, float g) {
     n->easy = true; for (int j = 0; j < 3; j++) { const float most = j == 1 ? 256 * VEC_STEEP : 4 * VEC_STEEP, v = n->dc[j]; if (!(fabsf(n->dr[j]) < most && fabsf(v) < most)) n->easy = false; n->step[j] = v > 5e6f ? 5000000 : v < -5e6f ? -5000000 : (int)(v + (v < 0 ? -.5f : .5f)); }
     const int32_t *d = n->step; const bool green = (d[1] + 16) >> 5; n->one = d[0] ? green || d[2] ? 3 : 0 : green ? d[2] ? 3 : 1 : 2; n->alike = fabsf(n->dr[0]) < .25f && fabsf(n->dr[1]) < 8 && fabsf(n->dr[2]) < .25f;
     int top = 0, low = 0; for (int j = 1; j < corners; j++) { if (r[j] < r[top]) top = j; if (r[j] > r[low]) low = j; }
     n->top = lo; n->bottom = hi; n->from = (int16_t)(lo < 0 ? 0 : up(lo - .5f)); n->to = (int16_t)(hi >= PANEL_H ? PANEL_H : up(hi - .5f));
+    n->first = (uint8_t)(l <= 0 ? 0 : ((int)l + LEAD - 1) >> 5); n->last = (uint8_t)(g >= VIEW_W ? WORDS - 1 : ((int)g + LEAD + 1) >> 5);
     side_t *o = n->side;
     for (int hand = 0; hand < 2; hand++) {
         side_t *const first = o; int i = top; const int on = (hand == 1) == right ? 1 : corners - 1;
@@ -299,7 +300,7 @@ static bool shade_triangle(part_t *p, cmd_t *k, const sv_t *v, int depth) {
     if (fabsf(det) < 1e-4f) return true;
     area_t *n = area_new(p, 3); if (!n) return false; det = 1 / det;
     for (int j = 0; j < 4; j++) { const float z0 = v[0].z[j], a = v[1].z[j] - z0, b = v[2].z[j] - z0; n->dr[j] = (a * y2 - b * y1) * det; n->dc[j] = (b * x1 - a * x2) * det; n->base[j] = z0 - n->dr[j] * r[0] - n->dc[j] * c[0] + START[j]; }
-    return area_put(p, k, n, c, r, 3, det < 0, lo, hi);
+    return area_put(p, k, n, c, r, 3, det < 0, lo, hi, l, g);
 }
 // A shape without depth by its patches: of each only the plane of colour and the outline.
 static void patches(raster_t *q, part_t *p, cmd_t *k, uint32_t mesh, const float *h, const float *scale) {
@@ -314,7 +315,7 @@ static void patches(raster_t *q, part_t *p, cmd_t *k, uint32_t mesh, const float
         area_t *o = area_new(p, n); if (!o) return;
         for (int j = 0; j < 3; j++) { const float x = m->x[j] * scale[j] * det, y = m->y[j] * scale[j] * det; o->dc[j] = x * e - y * d; o->dr[j] = y * a - x * b; o->base[j] = m->one[j] * scale[j] - o->dc[j] * c[0] - o->dr[j] * r[0] + START[j]; }
         o->dr[3] = o->dc[3] = 0; o->base[3] = 255 * scale[3] + START[3];
-        if (!area_put(p, k, o, c, r, n, all > 0, lo, hi)) return;
+        if (!area_put(p, k, o, c, r, n, all > 0, lo, hi, l, g)) return;
     }
 }
 static void shaded(raster_t *q, part_t *p, cmd_t *k, const show_mesh_t *m, const float *h, const float *color, bool flat) {
@@ -526,13 +527,16 @@ static inline void shade_one(raster_work_t *w, const area_t *t, const float *at,
 static void veil_run(raster_work_t *w, const area_t *t, const float *at, int row, int x, int n) {
     const float a = at[3] + t->dc[3] * (x + .5f), b = a + t->dc[3] * (n - 1); const int v = a < 0 ? 0 : a > 16639 ? 16639 : (int)a, e = b < 0 ? 0 : b > 16639 ? 16639 : (int)b, d = n > 1 ? (e - v) / (n - 1) : 0; uint8_t *q = w->veil[row] + x; for (int i = 0; i < n; i++) q[i] = (v + d * i) >> 8;
 }
-// The first pixel from x on that is visible, and the end without the hidden words there.
+// The first pixel from x on that shows, and the end without the hidden words there. v: a bit for each pixel that is hidden, the first at LEAD. One more on
+// both sides counts too, where an edge may ask for a neighbour's colour.
 static inline int visible(const uint32_t *v, int x, int *e) {
-    int i = x >> 5, j = (*e - 1) >> 5; uint32_t m = v[i] & 0xffffffffu << (x & 31); if (i == j) { m &= 0xffffffffu >> (31 - ((*e - 1) & 31)); return m ? (i << 5) + first_bit(m) : *e; }
-    while (!m) { if (++i > j) return *e; m = v[i]; }
-    x = (i << 5) + first_bit(m); if (x >= *e) return *e;
-    if (j > i && !(v[j] << (31 - ((*e - 1) & 31)))) { for (j--; j > i && !v[j]; j--) {} *e = (j + 1) << 5; }
-    return x;
+    const int a = x + LEAD - 1, b = *e + LEAD; int i = a >> 5, j = b >> 5; uint32_t m = ~v[i] & 0xffffffffu << (a & 31);
+    if (i == j) { m &= 0xffffffffu >> (31 - (b & 31)); if (!m) return *e; }
+    else {
+        while (!m) { if (++i > j) return *e; m = ~v[i]; }
+        if (i < j && !(~v[j] << (31 - (b & 31)))) { for (j--; j > i && v[j] == 0xffffffffu; j--) {} const int end = ((j + 1) << 5) - LEAD + 1; if (end < *e) *e = end; }
+    }
+    const int first = (i << 5) + first_bit(m) - LEAD - 1; return first > x ? first : x;
 }
 static inline const tref_t *tris_of(const cmd_t *k, int strip) { const unsigned at = (unsigned)(strip - k->strip); return at < k->strips ? k->tris[at] : NULL; }
 // Nothing has a colour yet, and rows will get some.
@@ -542,19 +546,21 @@ static FASTMEM void shade(raster_work_t *w, const cmd_t *k, int strip, uint32_t 
     const int top = strip * STRIP_ROWS;
     for (const tref_t *l = tris_of(k, strip); l; l = l->next) {
         const area_t *t = l->t; const int a = t->from < top ? top : t->from, b = t->to > top + STRIP_ROWS ? top + STRIP_ROWS : t->to; if (a >= b) continue;
-        const uint32_t some = rows >> (a - top) & ((2u << (b - 1 - a)) - 1); if (!some) continue;
+        uint32_t left = rows >> (a - top) & ((2u << (b - 1 - a)) - 1);
+        if (w->under) { uint32_t m = 0; for (int i = t->first; i <= t->last; i++) m |= w->more->shown[i]; left &= m >> (a - top); }         // only rows where something shows between its first and its last column
+        if (!left) continue;
         const float d0 = t->dr[0], d1 = t->dr[1], d2 = t->dr[2], e0 = t->dc[0], e1 = t->dc[1], e2 = t->dc[2], b0 = t->base[0] + e0 * .5f, b1 = t->base[1] + e1 * .5f, b2 = t->base[2] + e2 * .5f;
         const bool easy = t->easy && !k->veiled; vec_shade_t v = {.step = {(int16_t)(t->step[0] * 2), (int16_t)((t->step[1] + 16) >> 5), (int16_t)(t->step[2] * 2)}};
         const int one = t->one; const bool alike = easy && t->alike; int was[4][3]; if (alike) memset(was, 0xff, sizeof was);         // was: the last four rows that were made, and their columns
         const side_t *L = t->side, *R = L + t->left;
-        for (uint32_t left = some, r = (uint32_t)a; left; left >>= 1, r++) {
+        for (uint32_t r = (uint32_t)a; left; left >>= 1, r++) {
             if (!(left & 1)) continue;
             const float s = (float)(int)r + .5f; while (s >= L->until) L++;
             while (s >= R->until) R++;
             const float lo = L->n + L->k * s, hi = R->n + R->k * s;
             int x = lo <= 0 ? 0 : (int)(lo + .5f), e = hi >= VIEW_W ? VIEW_W : (int)(hi + .5f);
             if (x >= e) continue;
-            if (w->see && (x = visible(w->see[r - top], x, &e)) >= e) continue;
+            if (w->under && (x = visible(w->under[r - top], x, &e)) >= e) continue;
             if (alike) {
                 int *o = was[r & 3]; const bool same = o[2] == (int)r - 4 && o[0] <= x && o[1] >= e; o[0] = x; o[1] = e; o[2] = (int)r;
                 if (same && e - x >= 16) { uint16_t *p = w->shade[r - top] + BORDER, *c = p - 4 * PANEL_W; have(w, r - top, x, e - x); copy_row(p + x, c + x, e - x); continue; }
@@ -655,8 +661,7 @@ static FASTMEM void span(raster_work_t *w, const cmd_t *k, uint16_t *p, int row,
     }
 }
 
-#define RUN(row, x, e, cov) ((uint32_t)(row) << 25 | (uint32_t)(cov) << 18 | (uint32_t)(e) << 9 | (uint32_t)(x))
-enum { FLAT, LOGIC, SHADED, OTHER, CLEAN, FLIP, LIST_IT };          // with alpha 64 known when it is compiled, FLAT is the way of a plain opaque colour
+enum { FLAT, LOGIC, SHADED, OTHER, CLEAN, FLIP, MIXED };          // with alpha 64 known when it is compiled, FLAT is the way of a plain opaque colour
 static inline __attribute__((always_inline)) void paint(raster_work_t *w, const cmd_t *k, uint16_t *p, int r, int x, int e, uint32_t cov, int how, uint32_t color, uint32_t alpha) {
     if (how == OTHER) { span(w, k, p, r, x, e, cov); return; }
     if (how == SHADED) {
@@ -698,18 +703,17 @@ static inline __attribute__((always_inline)) void dot(raster_work_t *w, const cm
     if (how == LOGIC) { const uint32_t d = p[x]; p[x] = mix(d, (d & alpha) ^ color, cov); return; }
     paint(w, k, p, r, x, x + 1, cov, how, color, alpha);
 }
-// The runs of the shape in hand. LIST_IT: to the end of the list, not to the picture.
+// The runs of the shape in hand.
 static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out, int how, bool solid) {
-    const uint32_t color = how == LIST_IT ? 0 : k->color, alpha = solid ? 64 : how == LIST_IT ? 0 : how == LOGIC ? k->keep : k->alpha; enum { TAIL = VIEW_W & 31 };
-    uint32_t *l = how == LIST_IT ? w->more->list + w->used : NULL, *const end = how == LIST_IT ? w->more->list + LIST : NULL;
-#define PUT(x, e) { if (how == LIST_IT) { if (l < end) *l++ = RUN(r, x, e, cov); else w->full = true; } else paint(w, k, p, r, x, e, cov, how, color, alpha); }
+    const uint32_t color = k->color, alpha = solid ? 64 : how == LOGIC ? k->keep : k->alpha; enum { TAIL = VIEW_W & 31 };
+#define PUT(x, e) paint(w, k, p, r, x, e, cov, how, color, alpha);
 #define COVER (how == FLIP ? (((uint32_t)(sum < 0 ? -sum : sum) + FULL / 512) / (FULL / 256)) : (((uint32_t)(sum < 0 ? -sum : sum) + FULL / 128) / (FULL / 64)))
     const uint16_t *const part = how == CLEAN ? w->part : NULL;
     const int first = w->left < 128 ? 0 : (w->left - 128) >> 12; int until = ((w->right + 384) >> 12) + 1; if (until > WORDS) until = WORDS;      // a cell of room for the rounding
     w->left = VIEW_W * 128; w->right = 0; w->cross = 0;
     for (int r = 0; rows; rows >>= 1, r++) {
         if (!(rows & 1)) continue;
-        int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = how == LIST_IT ? NULL : out + r * PANEL_W + BORDER; int16_t *acc = w->acc[r] + LEAD; uint32_t *mark = w->mark[r], carry = 0;
+        int from = 0, sum = 0; uint32_t cov = 0; uint16_t *p = out + r * PANEL_W + BORDER; int16_t *acc = w->acc[r] + LEAD; uint32_t *mark = w->mark[r], carry = 0;
         for (int i = first; i < until; i++) {
             const uint32_t one = mark[i]; uint32_t m = one | one << 1 | carry; carry = one >> 31; if (!m) continue;
             mark[i] = 0; int x = i * 32; if (i == WORDS - 1) { acc[VIEW_W] = acc[VIEW_W + 1] = 0; m &= (1u << TAIL) - 1; }     // two cells more than there are pixels
@@ -726,7 +730,7 @@ static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, cons
                 for (;; c++) {
                     const int s = *c; *c = 0; sum += s; cov = COVER; if (cov > (how == FLIP ? 256 : 64)) cov = how == FLIP ? 256 : 64;
                     m >>= 1; x++; if (!(m & 1)) break;
-                    if (how == LIST_IT) { if (cov) PUT(x - 1, x) } else dot(w, k, p, r, x - 1, cov, how, color, alpha);
+                    dot(w, k, p, r, x - 1, cov, how, color, alpha);
                 }
                 from = x - 1;
             }
@@ -735,7 +739,6 @@ static inline __attribute__((always_inline)) void rows_of(raster_work_t *w, cons
     }
 #undef PUT
 #undef COVER
-    if (how == LIST_IT) w->used = l - w->more->list;
 }
 static FASTMEM __attribute__((noinline)) void rows_flat(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLAT, false); }
 static FASTMEM __attribute__((noinline)) void rows_solid(raster_work_t *w, const cmd_t *k, uint32_t rows, uint16_t *out) { rows_of(w, k, rows, out, FLAT, true); }
@@ -846,52 +849,93 @@ static FASTMEM void resolve(const raster_t *q, raster_work_t *w, int cmd, int st
 }
 
 // ---- the way by a list ----
-static FASTMEM void note(raster_work_t *w) { const uint32_t rows = w->rows; w->rows = 0; rows_of(w, NULL, rows, NULL, LIST_IT, false); }        // the runs of the shape in hand to the end of the list
-static inline __attribute__((always_inline)) void play_of(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out, int how) {
-    const uint32_t color = k->color, alpha = how == LOGIC ? k->keep : k->alpha;
-    for (; l < end; l++) {
-        const int r = *l >> 25, x = *l & 511, e = *l >> 9 & 511; const uint32_t cov = *l >> 18 & 127; uint16_t *p = out + r * PANEL_W + BORDER;
-        if (how != FLAT && how != LOGIC && w->see) {
-            const uint32_t *v = w->see[r]; if (e - x == 1) { if (!(v[x >> 5] >> (x & 31) & 1)) continue; }
-            else {
-                for (int a = x, b; a < e; a = b) {       // each piece that is visible
-                    int i = a >> 5; uint32_t m = v[i] >> (a & 31); if (!m) { b = (i + 1) << 5; continue; }
-                    a += first_bit(m); i = a >> 5; m = ~v[i] >> (a & 31); b = a;
-                    if (m) b += first_bit(m); else { b = (i + 1) << 5; while (b < e && v[b >> 5] == 0xffffffffu) b += 32; if (b < e && v[b >> 5] & 1) b += first_bit(~v[b >> 5]); }
-                    if (a >= e) break;
-                    paint(w, k, p, r, a, b < e ? b : e, cov, how, color, alpha);
-                }
-                continue;
+// The list has two bits for each pixel of a shape: is it covered whole, is it covered in part? Bit 0 is LEAD pixels before the first one, so that each byte is a
+// block of eight pixels for the vector instructions. Each row begins with a word that says where it is; then come the two words for each 32 pixels. How much
+// of each pixel is covered in part, of 64, is at the end of the list, backwards.
+#define ROW_AT(row, first, count, amounts) ((uint32_t)(row) | (uint32_t)(first) << 4 | (uint32_t)(count) << 8 | (uint32_t)(amounts) << 16)
+enum { LAST_BITS = (1 << ((LEAD + VIEW_W) & 31)) - 1 };
+_Static_assert((LEAD + VIEW_W) / 32 == WORDS - 1, "the last pixel is in the last word");
+static FASTMEM __attribute__((noinline)) void note(raster_work_t *w) {             // the shape in hand to the end of the list
+    uint32_t rows = w->rows; w->rows = 0; if (!rows) return;
+    uint32_t *l = w->more->list + w->used; uint8_t *const bottom = (uint8_t *)(w->more->list + LIST), *a = bottom - w->amounts;
+    const int first = w->left < 128 ? 0 : ((w->left >> 7) - 1 + LEAD) >> 5; int until = (((w->right >> 7) + 3 + LEAD) >> 5) + 1; if (until > WORDS) until = WORDS;
+    w->left = VIEW_W * 128; w->right = 0; w->cross = 0;
+    for (int r = 0; rows; rows >>= 1, r++) {
+        if (!(rows & 1)) continue;
+        if (w->full || (uint8_t *)(l + 1 + 2 * WORDS) + VIEW_W + 32 > a) { w->full = true; memset(w->acc[r], 0, sizeof w->acc[r]); memset(w->mark[r], 0, sizeof w->mark[r]); continue; }
+        uint32_t *const head = l++, *mark = w->mark[r], full = 0, before = 0; const int from = bottom - a; int sum = 0, part = 0, i = first; bool after = false; if (i) { before = mark[i - 1]; mark[i - 1] = 0; }
+        int16_t *c = w->acc[r] + i * 32;
+#define CELL(x) sum += c[x]; c[x] = 0; const uint32_t cov = ((uint32_t)(sum < 0 ? -sum : sum) + FULL / 128) / (FULL / 64);
+        // The cell after a marked one, which is not marked itself: what it says goes for all pixels up to the next mark. Seldom are they covered in part.
+#define SETTLE(x) { CELL(x) if (cov - 1 < 63) { const int n = one ? first_bit(one) - (x) : 32 - (x); q |= (0xffffffffu >> (32 - n)) << (x); for (int j = n; j; j--) *--a = (uint8_t)cov; if (!one) part = (int)cov; } else if (cov) { f |= 0xffffffffu << (x); full = 0xffffffffu; } }
+        for (; i < until; i++, l += 2, c += 32) {
+            const uint32_t here = mark[i]; uint32_t one = here << LEAD | before >> (32 - LEAD), q = one, f = full; before = here;
+            if (!one && !after && !part) { mark[i] = 0; l[0] = f; l[1] = 0; continue; }
+            mark[i] = 0; if (part && !(one & 1)) { const int n = one ? first_bit(one) : 32; q |= 0xffffffffu >> (32 - n); for (int j = n; j; j--) *--a = (uint8_t)part; }
+            if (one) part = 0;
+            if (after && !(one & 1)) SETTLE(0)
+            after = false;
+            while (one) {
+                const int x = first_bit(one); one &= one - 1;
+                { CELL(x) f &= ~(full << x); full = 0; if (cov - 1 < 63) *--a = (uint8_t)cov; else { q ^= 1u << x; if (cov) { f |= 1u << x; } } }
+                if (x == 31) { after = true; break; }
+                if (!(one >> x & 2)) SETTLE(x + 1)
             }
+            l[0] = f; l[1] = q;
         }
-        paint(w, k, p, r, x, e, cov, how, color, alpha);
+#undef SETTLE
+#undef CELL
+        if (full || part) for (; i < WORDS; i++, l += 2) { l[0] = full; l[1] = part ? 0xffffffffu : 0; for (int j = part ? 32 : 0; j; j--) *--a = (uint8_t)part; }
+        if (i == WORDS) { l[-2] &= LAST_BITS; l[-1] &= LAST_BITS; }
+        *head = ROW_AT(r, first, i - first, from);
     }
+    w->used = l - w->more->list; w->amounts = bottom - a;
 }
-static FASTMEM void play_flat(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_of(w, k, l, end, out, FLAT); }
-// A shaded shape: its long runs as they are, and of each row its single pixels together, by eight, but only the blocks that have one.
-static FASTMEM void play_shaded(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) {
-    const uint32_t alpha = k->alpha; uint16_t *const v = w->part_of + LEAD;
+#define ROW_OF(l) const uint32_t head_ = *l++; const int row = head_ & 15, first = head_ >> 4 & 15, count = head_ >> 8 & 31; const uint8_t *a = (const uint8_t *)(w->more->list + LIST) - (head_ >> 16); (void)row; (void)first; (void)count; (void)a;
+static inline int bits_in(uint32_t v) { v -= v >> 1 & 0x55555555; v = (v & 0x33333333) + (v >> 2 & 0x33333333); return ((v + (v >> 4)) & 0x0f0f0f0f) * 0x01010101u >> 24; }
+// What shows of a shape, from its bits, 32 pixels at a time: opaque ones of one colour (how: FLAT), opaque shaded ones (SHADED) and those of both kinds that one sees
+// through (MIXED). All others go by runs. A pixel at an edge is loaded after the vector store beside it, but that one left it as it was: an old value is right too.
+// MIXED: a shape of one colour has a row of that colour in the first row of the buffer of the shaded shapes.
+static inline __attribute__((always_inline)) void play_solid(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out, int how) {
+    const uint32_t color = k->color, rb = color & 0xf81f, g = color & 0x7e0; const uint16_t flat = k->color; const vec_mix_t two = vec_mix_make(k->alpha); const bool plain = how == MIXED && k->kind == K_FLAT;
     while (l < end) {
-        const uint32_t row = *l >> 25; uint16_t *const p = out + row * PANEL_W + BORDER, *const c = w->shade[row] + BORDER; const uint32_t *const h = w->have[row], *const see = w->see ? w->see[row] : NULL; uint32_t blocks[2] = {0, 0};
-        for (; l < end && *l >> 25 == row; l++) {
-            const int x = *l & 511, e = *l >> 9 & 511; const uint32_t cov = *l >> 18 & 127;
-            if (e - x > 1) { play_of(w, k, l, l + 1, out, SHADED); continue; }
-            const uint32_t bit = 1u << (x & 31); if (see && !(see[x >> 5] & bit)) continue;
-            if (!(h[x >> 5] & bit)) {
-                if (x + 1 < VIEW_W && h[(x + 1) >> 5] >> ((x + 1) & 31) & 1) c[x] = c[x + 1];
-                else if (x && h[(x - 1) >> 5] >> ((x - 1) & 31) & 1) c[x] = c[x - 1];
-                else gap(w, k, p, (int)row, x);
+        ROW_OF(l) uint16_t *const p = out + row * PANEL_W + BORDER - LEAD, *const c = w->shade[plain ? 0 : row] + BORDER - LEAD; const uint32_t *const cover = w->more->cover[row], *const have = w->have[row];
+        for (int i = first; i < first + count; i++, l += 2) {
+            const uint32_t hid = cover[i], f = how == MIXED ? l[0] & ~hid : l[0], q = l[1]; uint32_t m = q & ~hid; if (!(f | m)) { if (q) a -= bits_in(q); continue; }
+            uint16_t *const d = p + i * 32; const uint16_t *const s = c + i * 32; const uint32_t there = how == FLAT ? 0 : have[i] << LEAD | (i ? have[i - 1] >> (32 - LEAD) : 0);
+            if (f) {
+                if (how != FLAT) for (uint32_t n = f & ~there; n; n &= n - 1) gap(w, k, p + LEAD, row, i * 32 + first_bit(n) - LEAD);
+                if (how == MIXED) { if (f == 0xffffffffu) vec_mix(d, s, 4, &two); else vec_mix_some(d, s, f, &two); }
+                else if ((f | hid) == 0xffffffffu) { if (how == FLAT) vec_fill(d, 4, flat); else vec_copy(d, s, 4); } else { if (how == FLAT) vec_fill_some(d, flat, l); else vec_copy_some(d, s, l); }
             }
-            const int b = (x + LEAD) >> 3; if (!(blocks[b >> 5] >> (b & 31) & 1)) { blocks[b >> 5] |= 1u << (b & 31); uint32_t *const z = (uint32_t *)(void *)(w->part_of + b * 8); z[0] = z[1] = z[2] = z[3] = 0; }
-            v[x] = (uint16_t)((cov * alpha + 32) >> 6);
-        }
-        for (int i = 0; i < 2; i++) for (uint32_t m = blocks[i]; m;) {
-            const int b = first_bit(m); int n = 1; m &= m - 1; while (b + n < 32 && m >> (b + n) & 1) { m &= m - 1; n++; }
-            const int at = (i * 32 + b) * 8 - LEAD; vec_mix_by(p + at, c + at, v + at, n);
+            if (!m) { if (q) a -= bits_in(q); continue; }
+            for (uint32_t n = q; n; n &= n - 1) {
+                const uint32_t v = *--a; const int x = first_bit(n); if (!(m >> x & 1)) continue;
+                if (how == FLAT) { d[x] = blend(d[x], 64 - v, rb * v + 0x10010, g * v + 0x400); continue; }
+                const uint32_t near = there >> x; uint32_t t;
+                if (near & 1) t = s[x]; else if (near & 2) t = s[x + 1]; else if (x && x < 31 && there >> (x - 1) & 1) t = s[x - 1]; else { gap(w, k, p + LEAD, row, i * 32 + x - LEAD); t = s[x]; }
+                d[x] = mix(d[x], t, how == MIXED ? (v * k->alpha + 32) >> 6 : v);
+            }
         }
     }
 }
-static FASTMEM void play_other(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_of(w, k, l, end, out, OTHER); }
+static FASTMEM __attribute__((noinline)) void solid_flat(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_solid(w, k, l, end, out, FLAT); }
+static FASTMEM __attribute__((noinline)) void solid_shaded(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_solid(w, k, l, end, out, SHADED); }
+static FASTMEM __attribute__((noinline)) void mixed(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) { play_solid(w, k, l, end, out, MIXED); }
+static FASTMEM __attribute__((noinline)) void by_runs(raster_work_t *w, const cmd_t *k, const uint32_t *l, const uint32_t *end, uint16_t *out) {
+    const bool all = k->mask_write;       // what is hidden counts for the mask
+    while (l < end) {
+        ROW_OF(l) uint16_t *const p = out + row * PANEL_W + BORDER; const uint32_t *const cover = w->more->cover[row]; int from = 0; uint32_t runs = 0;       // all bits if a run goes on
+        for (int i = first; i < first + count; i++, l += 2) {
+            const uint32_t show = all ? 0xffffffffu : ~cover[i], f = l[0] & show; if (f == runs && !l[1]) continue;
+            const int x = i * 32 - LEAD;
+            // where runs of whole pixels begin and end; one may go on in the next word
+            for (uint32_t m = f ^ (f << 1 | (runs & 1)); m; m &= m - 1) { const int z = x + first_bit(m); if (!runs) from = z; else span(w, k, p, row, from, z, 64); runs = ~runs; }
+            for (uint32_t n = l[1]; n; n &= n - 1) { const uint32_t v = *--a; if (!(show & n & -n)) continue; const int z = x + first_bit(n); span(w, k, p, row, z, z + 1, v); }
+        }
+        if (runs) span(w, k, p, row, from, (first + count) * 32 - LEAD < VIEW_W ? (first + count) * 32 - LEAD : VIEW_W, 64);
+    }
+}
 
 static inline bool opaque(const cmd_t *c) { return !c->nothing && !c->mode && !c->mask_write && !c->mask_read && !c->veiled && c->alpha == 64; }
 // The last shape that covers the whole strip and lets nothing through: only pieces down the whole left side.
@@ -919,10 +963,10 @@ static inline bool idle(walk_t *w, int cmd) {
 }
 // The strip by a list; false: it did not fit, and nothing was drawn.
 static FASTMEM bool layered(walk_t walk, raster_work_t *w, uint16_t *out) {
-    enum { MOST = 96 }; struct { int16_t cmd, from, to, see; } at[MOST]; int n = 0; const raster_t *q = walk.q; w->used = 0; w->full = false; w->see = NULL;
+    enum { MOST = 96 }; struct { int16_t cmd, from, to; uint16_t rows, near; } at[MOST]; int n = 0; const raster_t *q = walk.q; w->used = w->amounts = 0; w->full = false; w->under = NULL; uint32_t *const list = w->more->list;
     for (int i = 0; i < RASTER_PARTS; i++) {
         int cmd = -1; bool skip = false;
-#define NOTE_IT if (cmd >= 0 && !skip) { const int a = w->used; note(w); if (n == MOST) w->full = true; else { at[n].cmd = cmd; at[n].from = a; at[n].to = w->used; at[n++].see = -1; } }
+#define NOTE_IT if (cmd >= 0 && !skip) { const int a = w->used; note(w); if (n == MOST) w->full = true; else { at[n].cmd = cmd; at[n].from = a; at[n++].to = w->used; } }
         for (const chunk_t *k = q->part[i].first[walk.strip]; k; k = k->next)
             for (const piece_t *p = k->p, *e = p + k->count; p < e; p++) {
                 if (p->r0 != p->r1) { if (skip) continue; p = add_edges(w, p, e); if (p == e) break; }
@@ -934,31 +978,39 @@ static FASTMEM bool layered(walk_t walk, raster_work_t *w, uint16_t *out) {
         if (w->full) return false;
 #undef NOTE_IT
     }
-    memset(w->more->cover, 0, sizeof w->more->cover); int used = 0; bool any = false;
+    // From front to back: of an opaque shape stays what no later one covers. And in which rows does something show?
+    memset(w->more->cover, 0, sizeof w->more->cover);
     for (int i = n; i--;) {
-        const cmd_t *k = &q->cmd[at[i].cmd];
-        if (k->kind == K_SHADED && any && used < SEEN) {         // with a pixel more on both sides, where an edge may ask for a neighbour's colour
-            at[i].see = used; uint32_t *o = w->more->seen[used++][0], all = 0;
-            for (int r = 0; r < STRIP_ROWS; r++) { const uint32_t *c = w->more->cover[r]; for (int j = 0; j < WORDS; j++) { const uint32_t v = ~c[j]; all |= *o++ = v | v << 1 | v >> 1 | (j ? ~c[j - 1] >> 31 : 0) | (j < WORDS - 1 ? ~c[j + 1] << 31 : 0); } }
-            if (!all) at[i].to = at[i].from;
+        const bool solid = opaque(&q->cmd[at[i].cmd]); uint32_t rows = 0, all = 0;
+        for (uint32_t *l = list + at[i].from, *const end = list + at[i].to; l < end;) {
+            ROW_OF(l) uint32_t *c = w->more->cover[row] + first, any = 0;
+            if (solid) for (uint32_t *const e = l + 2 * count; l < e; l += 2, c++) { const uint32_t h = *c, f = l[0] & ~h; any |= f | (l[1] & ~h); l[0] = f; *c = h | f; }
+            else { for (int j = 0; j < count && !any; j++) any = (l[2 * j] | l[2 * j + 1]) & ~c[j]; l += 2 * count; }
+            all |= 1u << row; if (any) rows |= 1u << row;
         }
-        if (opaque(k)) for (int j = at[i].from; j < at[i].to; j++) {
-            const uint32_t l = w->more->list[j]; if ((l >> 18 & 127) != 64) continue;
-            any = true; const int x = l & 511, z = (l >> 9 & 511) - x; uint32_t *h = &w->more->cover[l >> 25][x >> 5]; const int b = x & 31, e = b + z; if (e <= 32) { *h |= (0xffffffffu >> (32 - z)) << b; continue; }
-            *h++ |= 0xffffffffu << b; int m = e - 32; for (; m >= 32; m -= 32) *h++ = 0xffffffffu; if (m) *h |= 0xffffffffu >> (32 - m);
-        }
+        at[i].rows = (uint16_t)rows; at[i].near = (uint16_t)((rows | rows << 1 | rows >> 1) & all);        // an edge may ask for the colour above or below too
     }
+    // From back to front: each opaque shape takes its own part out of what covers, and only later ones are left in it.
     for (int i = 0; i < n; i++) {
         const cmd_t *k = &q->cmd[at[i].cmd]; if (k->clear) { memset(w->mask, 0, sizeof w->mask); w->masked = true; }
         if (at[i].from == at[i].to || k->nothing) continue;
-        const uint32_t *l = w->more->list + at[i].from, *end = w->more->list + at[i].to;
-        if (k->kind == K_SHADED) {
-            uint32_t rows = 0; for (const uint32_t *j = l; j < end; j++) rows |= 1u << (*j >> 25);
-            w->see = at[i].see < 0 ? NULL : (const uint32_t (*)[WORDS])w->more->seen[at[i].see]; have_none(w, rows); w->strip = walk.strip; shade(w, k, walk.strip, rows);
+        const uint32_t *const from = list + at[i].from, *const end = list + at[i].to, rows = at[i].rows, near = at[i].near; const bool solid = opaque(k), shaded = k->kind == K_SHADED; if (!rows && !k->mask_write) continue;
+        if (shaded) memset(w->more->shown, 0, sizeof w->more->shown);
+        if (solid || shaded) for (const uint32_t *l = from; l < end;) {
+            ROW_OF(l) const uint32_t *f = l; l += 2 * count; if (!(near >> row & 1)) continue;
+            uint32_t *const c = w->more->cover[row] + first; uint16_t *const s = w->more->shown + first;
+            if (!shaded) for (int j = 0; j < count; j++, f += 2) c[j] ^= f[0];
+            else if (!solid) { for (int j = 0; j < count; j++) if (c[j] != 0xffffffffu) s[j] |= (uint16_t)(1u << row); }
+            else for (int j = 0; j < count; j++, f += 2) { const uint32_t v = c[j] ^ f[0]; c[j] = v; if (v != 0xffffffffu) s[j] |= (uint16_t)(1u << row); }
         }
+        if (shaded) { w->under = (const uint32_t (*)[WORDS])w->more->cover; have_none(w, near); w->strip = walk.strip; shade(w, k, walk.strip, near); }
         const bool masks = k->mask_write || (k->mask_read && w->masked);
-        if (k->kind == K_FLAT && !masks) play_flat(w, k, l, end, out); else if (k->kind == K_SHADED && !k->mode && !k->veiled && !masks) play_shaded(w, k, l, end, out); else play_other(w, k, l, end, out);
-        w->see = NULL;
+        if (solid) (shaded ? solid_shaded : solid_flat)(w, k, from, end, out);
+        else if (!masks && !k->mode && !k->veiled && k->kind != K_TABLE) {
+            if (!shaded) { memset(w->have, 0xff, sizeof w->have); w->had = (1u << STRIP_ROWS) - 1; for (int j = 0; j < PANEL_W; j++) w->shade[0][j] = k->color; }
+            mixed(w, k, from, end, out);
+        } else by_runs(w, k, from, end, out);
+        w->under = NULL;
     }
     return true;
 }
