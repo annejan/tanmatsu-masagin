@@ -106,13 +106,19 @@ static bool more(file_t *f) {               // the next piece; false on an error
 static void not_whole(const char *name, const char *what) { static char m[320]; snprintf(m, sizeof m, SAY_FILE, name, what); fatal(m); }
 
 // ---- how long a picture stays: whole refreshes, as many as drawing needs, and steady ----
-// The second longest of the last four pictures counts, so that a single long one costs one late picture and not seconds of a slow show.
-static int pace_next(uint32_t us) {
-    static uint32_t last[4]; static int at, hold = 1; last[at++ & 3] = us; uint32_t a = 0, b = 0;
-    for (int i = 0; i < 4; i++) { if (last[i] > a) { b = a; a = last[i]; } else if (last[i] > b) b = last[i]; }
-    const float period = (float)panel_period_us; const int need = (int)ceilf(((float)b + 400) / period), safe = (int)ceilf(((float)a + 2500) / period);
-    if (need > hold) hold = need;
-    else if (safe < hold) hold = safe;
+// ahead: how long before the refresh of the last picture (that took us) the next one can begin. The next one is in time if it takes less than hold
+// refreshes and that, so a few long pictures do not change the pace: it goes by the mean. Longer only when the next one would come late; shorter when the
+// mean of the last twelve, without their longest, fits, and the longest is no more than half a refresh over: else the next one like that brings
+// the longer pace back after a few pictures, and such short changes are seen more than a steady slower pace. What to expect is the second longest of
+// the last four, or the last one, but of that no more than a quarter over the other: a single very long picture costs one late picture and not
+// seconds of a slow show.
+static int pace_next(int us, int ahead) {
+    enum { N = 12, SPARE = 2000 }; static int last[N]; static unsigned n; static int hold = 1; last[n++ % N] = us; const int k = n < N ? (int)n : N, period = (int)panel_period_us; int sum = 0, most = 0, a = 0, b = 0;
+    for (int i = 0; i < k; i++) { sum += last[i]; if (last[i] > most) most = last[i]; }
+    for (int i = 1; i <= 4 && i <= k; i++) { const int v = last[(n - (unsigned)i) % N]; if (v > a) { b = a; a = v; } else if (v > b) b = v; }
+    const int mean = k > 1 ? (sum - most) / (k - 1) : us, top = b + b / 4, expect = (k < 2 || (us > b && us < top) ? us : us > b ? top : b) + SPARE;
+    if (expect > hold * period + ahead) { const int need = (expect - ahead + period - 1) / period; hold = need > hold ? need : hold + 1; }
+    else if (hold > 1 && k == N && mean + 1000 < (hold - 1) * period && most + SPARE < (hold - 1) * period + period / 2 && expect < (hold - 1) * period + ahead) hold--;
     return hold;
 }
 
@@ -151,7 +157,7 @@ static struct { const file_t *dat; show_t *show; raster_t *raster; SemaphoreHand
 static void open_show(void) { opened.show = show_open(opened.dat->data, opened.dat->size, PANEL_H, PANEL_W); if (opened.show) opened.raster = raster_open(opened.show, POOL); xSemaphoreGive(opened.done); }
 static void open_task(void *arg) { (void)arg; open_show(); vTaskDelete(NULL); }
 
-static struct { uint32_t n, late, worst, refreshes, dropped; uint64_t us, play, geometry, strips; } sum[SCENES];
+static struct { uint32_t n, late, worst, refreshes, dropped, changes, brief; uint64_t us, play, geometry, strips; } sum[SCENES];
 static void film_task(void *arg) {
     (void)arg; const int64_t born = esp_timer_get_time(); bsp_input_get_queue(&events); raise_keyboard();
     if (!panel_init()) { ESP_LOGE(TAG, "No panel"); leave(); }
@@ -203,30 +209,32 @@ static void film_task(void *arg) {
     while (!sound_ready()) vTaskDelay(1);
     NOTE("Loaded in %d ms, %d of them after the last file; refresh %u us; internal %u free, largest %u; PSRAM %u free", loaded, loaded - read_in, (unsigned)panel_period_us, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
-    uint32_t last = panel_refreshes() + 1, plan = last, pictures = 0, late = 0, second = 0, second_us = 0; int hold = 1; int64_t beat = esp_timer_get_time(); const int64_t began = beat; float slowest = 1e9f, planned = -1;
+    uint32_t last = panel_refreshes() + 1, plan = last, pictures = 0, late = 0, second = 0, second_us = 0; int hold = 1; int64_t beat = esp_timer_get_time(); const int64_t began = beat; float slowest = 1e9f, planned = -1; uint32_t us = 0, stay = 0, stays = 0;      // stay: the refreshes of the last picture; stays: how many pictures in a row had as many
     for (;;) {
-        keys(); const int i = panel_free(); uint32_t want = last + (uint32_t)hold; if (planned >= 0 && (int32_t)(want - plan) < 0) want = plan;       // its script is worked out already
+        keys(); const int i = panel_free(); if (pictures) hold = pace_next((int)us, (int)(panel_time(last) - esp_timer_get_time()));
+        uint32_t want = last + (uint32_t)hold; if (planned >= 0 && (int32_t)(want - plan) < 0) want = plan;       // its script is worked out already
         const uint32_t c = panel_refreshes(); if ((int32_t)(want - c) < 2) want = c + 2;
         float t = sound_time(panel_time(want)); if (t >= end) break;
         if (t < 0) t = 0;
         if (planned >= 0 && (want == plan || t < planned)) t = planned;      // the clock differs by microseconds from call to call
         plan = want + (uint32_t)hold; planned = sound_time(panel_time(plan)); if (planned > t && planned < end) draw_next(s, planned); else planned = -1;
-        int k = scene_of(t); draw_glow(glow_when(t)); const int64_t a = esp_timer_get_time(); draw_us_t u; draw_picture(s, r, t, panel_buffer(i), &u); const uint32_t us = (uint32_t)(esp_timer_get_time() - a);
+        int k = scene_of(t); draw_glow(glow_when(t)); const int64_t a = esp_timer_get_time(); draw_us_t u; draw_picture(s, r, t, panel_buffer(i), &u); us = (uint32_t)(esp_timer_get_time() - a);
         const uint32_t got = panel_show(i, want);
         const bool behind = got != want && pictures > 3; sum[k].n++; sum[k].us += us; sum[k].play += u.play; sum[k].geometry += u.geometry; sum[k].strips += u.strips; sum[k].late += behind; sum[k].refreshes += got - last; sum[k].dropped += u.work.dropped; if (us > sum[k].worst) sum[k].worst = us;
-        late += behind; last = got; pictures++; second++; second_us += us; hold = pace_next(us); tpk_heartbeat_frame();
+        if (got - last != stay) { sum[k].changes += stays > 0; sum[k].brief += stays > 0 && stays <= 5; stay = got - last; stays = 0; }
+        stays++; late += behind; last = got; pictures++; second++; second_us += us; tpk_heartbeat_frame();
 #if TEST
         if (pressing) press((int)((esp_timer_get_time() - began) / 1000000), power);
         if (at < stops && t >= stop[at]) { esp_cache_msync(panel_buffer(i), PANEL_W * PANEL_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C); memcpy(kept[at++], panel_buffer(i), PANEL_W * PANEL_H * 2); }
 #endif
         const int64_t n = esp_timer_get_time(); if (n - beat >= 1000000) {
             if (TEST) ESP_LOGI(TAG, "SYNC %.4f s on the panel in %d us; music %u ms ahead", (double)t, (int)(panel_time(got) - esp_timer_get_time()), (unsigned)sound_ahead());
-             const float fps = (float)second * 1e6f / (float)(n - beat); if (fps < slowest) slowest = fps; ESP_LOGI(TAG, "%5.1f s, scene %d: %.1f pictures a second, %.1f ms, late %u, held %d", (double)t, k + 1, (double)fps, second_us / 1e3 / second, (unsigned)late, hold); beat = n; second = second_us = 0; }
+             const float fps = (float)second * 1e6f / (float)(n - beat); if (fps < slowest) slowest = fps; ESP_LOGI(TAG, "%5.1f s, scene %d: %.1f pictures a second, %.1f ms, late %u, late flips %u, held %d", (double)t, k + 1, (double)fps, second_us / 1e3 / second, (unsigned)late, (unsigned)panel_flips_late(), hold); beat = n; second = second_us = 0; }
     }
     uint32_t gaps, longest, stack; float share; sound_stats(&gaps, &longest, &share, &stack); const double took = (double)(esp_timer_get_time() - began) / 1e6;
-    NOTE("RESULT %u pictures in %.1f s: %.2f a second, %u late, the slowest second %.1f", (unsigned)pictures, took, pictures / took, (unsigned)late, (double)slowest);
+    NOTE("RESULT %u pictures in %.1f s: %.2f a second, %u late, %u more flips after their refresh (by %u at the most), %u waits given up, the slowest second %.1f", (unsigned)pictures, took, pictures / took, (unsigned)late, (unsigned)panel_flips_late(), (unsigned)panel_flips_most(), (unsigned)panel_forced(), (double)slowest);
     NOTE("RESULT sound: %u gaps, %.1f %% of a core taken from the pictures, longest block %u us, %u blocks not decoded ahead", (unsigned)gaps, (double)share, (unsigned)longest, (unsigned)sound_late_blocks());
-    for (int k = 0; k < SCENES; k++) if (sum[k].n) { const double n = sum[k].n * 1e3; NOTE("RESULT scene %2d: %4u pictures, %4.1f a second, %u late, mean %.2f ms = play %.2f + geometry %.2f + strips %.2f, worst %.1f, %u dropped", k + 1, (unsigned)sum[k].n, sum[k].n * 1e6 / ((double)sum[k].refreshes * panel_period_us), (unsigned)sum[k].late, sum[k].us / n, sum[k].play / n, sum[k].geometry / n, sum[k].strips / n, sum[k].worst / 1e3, (unsigned)sum[k].dropped); }
+    for (int k = 0; k < SCENES; k++) if (sum[k].n) { const double n = sum[k].n * 1e3; NOTE("RESULT scene %2d: %4u pictures, %4.1f a second, %u late, mean %.2f ms = play %.2f + geometry %.2f + strips %.2f, worst %.1f, %u dropped, %u changes of pace, %u after five pictures or fewer", k + 1, (unsigned)sum[k].n, sum[k].n * 1e6 / ((double)sum[k].refreshes * panel_period_us), (unsigned)sum[k].late, sum[k].us / n, sum[k].play / n, sum[k].geometry / n, sum[k].strips / n, sum[k].worst / 1e3, (unsigned)sum[k].dropped, (unsigned)sum[k].changes, (unsigned)sum[k].brief); }
     NOTE("RESULT internal %u free, %u at the least; PSRAM %u free; stacks left: film %u, helper %u, sound %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(film), (unsigned)draw_helper_stack(), (unsigned)stack);
 #if TEST
     for (int i = 0; i < at; i++) { char p[48]; snprintf(p, sizeof p, OWN "/shot-%05d.rle", (int)(stop[i] * 100 + .5f)); save(p, kept[i]); tpk_crashlog_progress(); }
