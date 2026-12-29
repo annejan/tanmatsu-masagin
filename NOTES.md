@@ -183,6 +183,12 @@ The release build of the same commit is on the badge, in AppFS and on the card, 
 - A start in the middle of the show (352 s) has a first picture of 1.7 s, and the new pace then held each picture for 103 refreshes. No picture counts for more than five refreshes now: 30 a second
   within three seconds. The longest picture of the show is 77 ms, under that limit. The whole show was not played again with these two repairs, only 352 to 362 s.
 
+**2026-12-29, 07:23 to 07:32, the source of 0.1.3** (TEST build): the whole show again, silent, now with the bar and the limit of five refreshes. 18,978 pictures in 474.3 s, 40.01 a second,
+6 late, 0 dropped, 0 gaps in the sound, 0 late flips, 0 waits given up, no error in the log. Vector test 0 wrong. Loaded in 3,015 ms.
+- Four seconds under 20 a second (27 with 0.1.2): at 62 and 66 s (scene 3), 349 s (12) and 355 s (13). Scene 13: 28.7 a second, scene 15: 25.5.
+- Internal memory 13,195 bytes at the least. Stacks left: helper 1,316 bytes (1,956 in the run before), film 6,204.
+- AppFS was full, and the test build needs 11 pages: Descent 3 left it for the run (the card has the same build) and came back after it.
+
 ## Lessons for the skill
 
 - A cost model that was fitted to another port gave each scene's mean to 0.8 to 1.3 times. Divide measured by simulated once for each scene after the first badge run, and use that factor for what comes later. Source: SCOUT.md, table. Badge: the first run yes, the use of the factor not yet. Belongs: diagnostics.md.

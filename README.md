@@ -7,7 +7,7 @@ at 360 MHz and no GPU. All sixteen scenes, the whole music, and the makers' own 
 
 The badge has its own small player and a software renderer in C. Every edge is smoothed by the area that it covers, in the
 full 800x480 with the original's black borders. The music is the clock: when a picture takes too long there are fewer of them, and
-the show stays in time. On the badge that is 35 a second on average, and 13 to 17 in the slowest seconds of scenes 3, 7, 9, 12, 13 and 15. The original's glow is in the seven scenes that have time for it; its motion blur is not there.
+the show stays in time. On the badge that is 40 a second on average, 20 to 22 in the first half of scene 15, and 16 to 19 in the four slowest seconds, in scenes 3, 12 and 13. The original's glow is in the seven scenes that have time for it; its motion blur is not there.
 
 Esc or the power button leaves, the volume keys work, and headphones do too.
 
@@ -52,7 +52,7 @@ Connect the badge and press the purple diamond in its launcher. Then, with the d
 bl=badgelink/tools/badgelink.sh
 $bl fs mkdir /sd/masagin
 for f in loader.dat masagin.dat masagin.ogg; do $bl fs upload /sd/masagin/$f work/$f; done
-$bl appfs upload com.annejan.masagin Masagin 3 masagin-tanmatsu.bin
+$bl appfs upload com.annejan.masagin Masagin 4 masagin-tanmatsu.bin
 $bl start com.annejan.masagin
 ```
 
